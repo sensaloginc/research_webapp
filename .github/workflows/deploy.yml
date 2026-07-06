@@ -1,0 +1,51 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # Same version format as .githooks/pre-commit, but computed fresh here
+      # instead of trusting whatever was last baked into index.html locally —
+      # tagging a commit after it's already committed doesn't re-run the
+      # pre-commit hook, so relying on the committed value goes stale the
+      # moment a tag is added after the fact (which is exactly how deploys
+      # are triggered now).
+      - name: Inject version into index.html
+        run: |
+          DESCRIBE=$(git describe --tags --long 2>/dev/null)
+          if [ -z "$DESCRIBE" ]; then
+            VERSION="v0.0.0+0"
+          else
+            TAG=$(echo "$DESCRIBE"     | sed 's/-[0-9]*-g[0-9a-f]*$//')
+            COMMITS=$(echo "$DESCRIBE" | sed 's/.*-\([0-9]*\)-g[0-9a-f]*$/\1/')
+            VERSION="${TAG}+${COMMITS}"
+          fi
+          sed -i "s|>v[^<]*</span>|>${VERSION}</span>|" index.html
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: .
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,2131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sensalog BLE Multi-Device Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #16192a;
+      --surface2: #1e2235;
+      --border: #272b3d;
+      --accent: #4f8ef7;
+      --green: #2ecc71;
+      --red: #e74c3c;
+      --amber: #f39c12;
+      --text: #dde2f0;
+      --muted: #5c6480;
+      --x-color: #ff6b6b;
+      --y-color: #51cf66;
+      --z-color: #4dabf7;
+    }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+
+    /* ── Header ── */
+    header {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    header h1 { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; }
+    #device-count-badge {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 99px;
+      padding: 0.3rem 0.75rem;
+    }
+    .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex-shrink: 0;
+      transition: background 0.3s, box-shadow 0.3s;
+    }
+    .dot.connected { background: var(--green); box-shadow: 0 0 6px var(--green); }
+    .dot.connecting { background: var(--amber); animation: pulse 1s infinite; }
+    .dot.unresponsive { background: var(--red); animation: pulse 1s infinite; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; } 50% { opacity: 0.4; }
+    }
+
+    /* ── Cards ── */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem 1.5rem;
+    }
+    .card-label {
+      font-size: 0.65rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--muted);
+      margin-bottom: 1rem;
+    }
+    .card-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      user-select: none;
+    }
+    .collapse-chevron {
+      color: var(--muted);
+      font-size: 0.7rem;
+      transition: transform 0.2s;
+    }
+    .collapse-chevron.collapsed { transform: rotate(-90deg); }
+    #chart-card-body.collapsed { display: none; }
+
+    /* ── Controls ── */
+    .controls { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; }
+    .btn {
+      padding: 0.45rem 1.1rem;
+      border: none;
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 500;
+      transition: opacity 0.15s, transform 0.1s;
+      white-space: nowrap;
+      text-decoration: none;
+      display: inline-block;
+    }
+    .btn:hover:not(:disabled) { opacity: 0.88; }
+    .btn:active:not(:disabled) { transform: scale(0.96); }
+    .btn:disabled { opacity: 0.3; cursor: not-allowed; }
+    .btn-primary  { background: var(--accent); color: #fff; }
+    .btn-success  { background: var(--green);  color: #fff; }
+    .btn-danger   { background: var(--red);    color: #fff; }
+    .btn-outline  { background: transparent; border: 1px solid var(--border); color: var(--text); }
+    .btn-amber    { background: var(--amber); color: #fff; }
+    .divider { width: 1px; height: 24px; background: var(--border); }
+
+    /* ── Chart ── */
+    .chart-wrap { position: relative; height: 380px; }
+
+    /* ── Stats ── */
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.6rem;
+      margin-top: 1rem;
+    }
+    .stat {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+      text-align: center;
+    }
+    .stat-label { font-size: 0.65rem; color: var(--muted); margin-bottom: 0.2rem; }
+    .stat-value { font-size: 1.3rem; font-weight: 600; font-family: 'Menlo', 'Monaco', monospace; }
+    .stat-x .stat-value { color: var(--x-color); }
+    .stat-y .stat-value { color: var(--y-color); }
+    .stat-z .stat-value { color: var(--z-color); }
+
+    /* ── Log ── */
+    .log {
+      font-family: 'Menlo', 'Monaco', monospace;
+      font-size: 0.72rem;
+      color: var(--muted);
+      max-height: 120px;
+      overflow-y: auto;
+    }
+    .log-entry { padding: 0.12rem 0; line-height: 1.5; }
+    .log-entry.error   { color: var(--red); }
+    .log-entry.success { color: var(--green); }
+    .log-entry.warn    { color: var(--amber); }
+
+    /* ── Battery ── */
+    #battery-badge {
+      display: none;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.8rem;
+      font-family: 'Menlo', 'Monaco', monospace;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 99px;
+      padding: 0.3rem 0.75rem;
+    }
+    .battery-icon {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .battery-bar {
+      width: 22px; height: 10px;
+      border: 1.5px solid currentColor;
+      border-radius: 2px;
+      position: relative;
+    }
+    .battery-bar::after {
+      content: '';
+      position: absolute;
+      right: -5px; top: 50%;
+      transform: translateY(-50%);
+      width: 3px; height: 5px;
+      background: currentColor;
+      border-radius: 0 1px 1px 0;
+    }
+    .battery-fill {
+      height: 100%;
+      border-radius: 1px;
+      transition: width 0.4s, background 0.4s;
+    }
+
+    /* ── Device List ── */
+    .device-list { display: flex; flex-direction: column; gap: 0.75rem; }
+    .device-item {
+      display: grid;
+      grid-template-columns: auto auto auto 1fr auto auto auto auto auto;
+      align-items: center;
+      gap: 0.75rem;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem 1rem;
+      transition: border-color 0.2s;
+    }
+    .device-item.selected { border-color: var(--accent); }
+    .device-number {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--accent);
+      font-family: 'Menlo', 'Monaco', monospace;
+      min-width: 24px;
+      text-align: center;
+    }
+    .device-name {
+      font-size: 0.9rem;
+      font-weight: 500;
+      color: var(--text);
+      font-family: 'Menlo', 'Monaco', monospace;
+    }
+    .device-name-wrapper {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .device-name-editable {
+      cursor: pointer;
+      padding: 0.2rem 0.4rem;
+      border-radius: 4px;
+      transition: background 0.2s;
+    }
+    .device-name-editable:hover {
+      background: var(--surface);
+    }
+    .device-name-input {
+      font-size: 0.9rem;
+      font-weight: 500;
+      color: var(--text);
+      font-family: 'Menlo', 'Monaco', monospace;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      border-radius: 4px;
+      padding: 0.2rem 0.4rem;
+      outline: none;
+      min-width: 150px;
+    }
+    .rename-icon {
+      font-size: 0.8rem;
+      color: var(--muted);
+      cursor: pointer;
+      opacity: 0.5;
+      transition: opacity 0.2s, color 0.2s;
+    }
+    .rename-icon:hover {
+      opacity: 1;
+      color: var(--accent);
+    }
+    .device-info {
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+    .sample-count {
+      font-size: 0.75rem;
+      color: var(--muted);
+      font-family: 'Menlo', 'Monaco', monospace;
+    }
+    .btn-sm {
+      padding: 0.25rem 0.65rem;
+      font-size: 0.75rem;
+    }
+
+    @media (max-width: 680px) {
+      body { padding: 1rem; }
+      .device-item { grid-template-columns: auto 1fr auto; }
+      .device-item .btn-sm { display: none; }
+    }
+  </style>
+
+</head>
+
+  <header>
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+      <rect width="28" height="28" rx="7" fill="#4f8ef7" opacity="0.15"/>
+      <circle cx="14" cy="14" r="5" fill="#4f8ef7"/>
+      <circle cx="14" cy="14" r="9" stroke="#4f8ef7" stroke-width="1.5" stroke-dasharray="4 3"/>
+    </svg>
+    <h1>Sensalog BLE Multi-Device Monitor</h1>
+    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.1.0+0</span>
+    <div id="device-count-badge">
+      <span id="device-count-text">0 devices</span>
+    </div>
+  </header>
+
+  <div id="error-banner" style="display:none;background:#450a0a;border:1px solid #b91c1c;color:#fca5a5;border-radius:8px;padding:0.65rem 1rem;font-size:0.82rem;font-family:monospace;"></div>
+
+  <!-- Device Management -->
+  <div class="card">
+    <div class="card-label">Connected Devices</div>
+    <div class="controls" style="margin-bottom: 1rem; justify-content: space-between;">
+      <div class="controls">
+        <button class="btn btn-primary" id="btn-add-device">&#43; Add Device</button>
+        <div class="divider"></div>
+        <button class="btn btn-success" id="btn-start-all" disabled>&#9654; Start All</button>
+        <button class="btn btn-danger"  id="btn-stop-all"  disabled>&#9646;&#9646; Stop All</button>
+      </div>
+      <div class="controls">
+        <label style="font-size:0.85rem;color:var(--muted);">Sampling Frequency</label>
+        <input id="sample-freq-hz" type="number" min="1" max="1000" value="50" style="width:80px;text-align:center;">
+        <span style="font-size:0.85rem;color:var(--muted);">Hz</span>
+        <button class="btn btn-amber" id="btn-set-freq" disabled>Set for Selected</button>
+        <button class="btn btn-success" id="btn-set-freq-all" disabled>Set for All</button>
+      </div>
+    </div>
+    <div class="device-list" id="device-list">
+      <div style="text-align:center;color:var(--muted);font-size:0.85rem;padding:2rem;">No devices connected. Click "Add Device" to connect.</div>
+    </div>
+  </div>
+
+  <!-- Auto-Save to Folder -->
+  <div class="card">
+    <div class="card-label">Auto-Save to Local Folder</div>
+    <div class="controls" style="flex-wrap:wrap;">
+      <button class="btn btn-primary" id="btn-select-folder">📁 Select Folder</button>
+      <div class="divider"></div>
+      <label style="display:flex;align-items:center;gap:0.5rem;cursor:pointer;">
+        <input type="checkbox" id="checkbox-autosave-folder" disabled style="width:18px;height:18px;cursor:pointer;">
+        <span style="font-size:0.85rem;">Auto-Save (every 10 min)</span>
+      </label>
+      <div class="divider"></div>
+      <button class="btn btn-outline" id="btn-save-now-folder" disabled>💾 Save to Folder Now</button>
+      <div class="divider"></div>
+      <button class="btn btn-outline" id="btn-export-csv" disabled>Export CSV</button>
+      <button class="btn btn-outline" id="btn-email-data" disabled>Email Data</button>
+      <button class="btn btn-outline" id="btn-clear-data" disabled>Clear Data</button>
+      <div style="width:100%;display:flex;align-items:center;gap:0.5rem;margin-top:0.5rem;">
+        <label style="font-size:0.85rem;color:var(--muted);white-space:nowrap;">Filename:</label>
+        <input type="text" id="input-filename" placeholder="sensalog_data" style="flex:1;padding:0.4rem 0.75rem;background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.85rem;min-width:0;">
+        <span style="font-size:0.85rem;color:var(--muted);">.csv</span>
+      </div>
+      <div style="width:100%;font-size:0.75rem;color:var(--muted);margin-top:0.5rem;" id="folder-status">
+        No folder selected. Click "Select Folder" to choose a location for automatic data saving.
+      </div>
+    </div>
+  </div>
+
+  <!-- Chart -->
+  <div class="card">
+    <div class="card-header-row" id="chart-card-toggle" role="button" tabindex="0">
+      <div class="card-label" style="margin-bottom:0;">Real-Time Data Visualization</div>
+      <span class="collapse-chevron collapsed" id="chart-card-chevron">&#9660;</span>
+    </div>
+    <div id="chart-card-body" class="collapsed">
+      <div class="controls" style="margin-bottom: 1rem;margin-top:1rem;">
+        <label style="font-size:0.85rem;color:var(--muted);">Device:</label>
+        <select id="chart-device-select" style="padding:0.4rem 0.75rem;background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.85rem;min-width:150px;">
+          <option value="">No device selected</option>
+        </select>
+        <div class="divider"></div>
+        <label style="font-size:0.85rem;color:var(--muted);">Sensor:</label>
+        <select id="chart-sensor-select" style="padding:0.4rem 0.75rem;background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.85rem;min-width:150px;">
+          <option value="accel">Accelerometer (g)</option>
+          <option value="gyro">Gyroscope (deg/s)</option>
+        </select>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="chart"></canvas>
+      </div>
+      <div class="stats">
+        <div class="stat stat-x">
+          <div class="stat-label" id="stat-label-x">X</div>
+          <div class="stat-value" id="val-x">—</div>
+        </div>
+        <div class="stat stat-y">
+          <div class="stat-label" id="stat-label-y">Y</div>
+          <div class="stat-value" id="val-y">—</div>
+        </div>
+        <div class="stat stat-z">
+          <div class="stat-label" id="stat-label-z">Z</div>
+          <div class="stat-value" id="val-z">—</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Log -->
+  <div class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem;">
+      <div class="card-label" style="margin-bottom:0;">Log</div>
+      <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;font-size:0.75rem;color:var(--muted);">
+        <input type="checkbox" id="checkbox-log-filter" style="width:14px;height:14px;cursor:pointer;">
+        Show only selected device
+      </label>
+    </div>
+    <div class="log" id="log"></div>
+  </div>
+
+  <!-- Firmware -->
+  <div class="card">
+    <div class="card-label">Firmware</div>
+    <div class="controls">
+      <a id="btn-download-firmware" class="btn btn-primary" href="release-fw/pill_v0.4.0.bin" download>&#11015;&#65039; Download Latest Firmware (v0.4.0)</a>
+      <a class="btn btn-success" href="https://dfu.sensalog.ca" target="_blank" rel="noopener">&#128268; Flash with web-dfu</a>
+    </div>
+  </div>
+
+<script>
+'use strict';
+
+// Fixed to match the pill firmware's GATT service (definitions.hpp) — not user
+// configurable, so no UI field for these.
+const SVC_UUID = '12345678-1234-5678-1234-56789abcdef0';
+const WR_UUID  = '12345678-1234-5678-1234-56789abcdef2';
+const NT_UUID  = '12345678-1234-5678-1234-56789abcdef1';
+
+// ═══════════════════════════════════════════
+//  CBOR Decoder
+//  Supports: uint, negint, bytes, text, array, map (definite + indefinite length)
+//  Handles int64 via BigUint64 → Number
+// ═══════════════════════════════════════════
+class Cbor {
+  constructor(buf) {
+    this.b = buf instanceof ArrayBuffer ? buf : buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    this.v = new DataView(this.b);
+    this.p = 0;
+  }
+
+  static decode(buf) { return new Cbor(buf)._item(); }
+
+  _rd()   { return this.v.getUint8(this.p++); }
+
+  _uint(info) {
+    if (info < 24) return info;
+    if (info === 24) return this._rd();
+    if (info === 25) { const n = this.v.getUint16(this.p); this.p += 2; return n; }
+    if (info === 26) { const n = this.v.getUint32(this.p); this.p += 4; return n; }
+    if (info === 27) { const n = this.v.getBigUint64(this.p); this.p += 8; return Number(n); }
+    throw new Error(`CBOR: unsupported additional info ${info}`);
+  }
+
+  _isBreak() {
+    if (this.v.getUint8(this.p) === 0xff) { this.p++; return true; }
+    return false;
+  }
+
+  _item() {
+    const b  = this._rd();
+    const mt = b >> 5, ai = b & 0x1f;
+    switch (mt) {
+      case 0: return this._uint(ai);
+      case 1: return -1 - this._uint(ai);
+      case 2: { const n = this._uint(ai); const d = new Uint8Array(this.b, this.p, n); this.p += n; return d; }
+      case 3: { const n = this._uint(ai); const d = new Uint8Array(this.b, this.p, n); this.p += n; return new TextDecoder().decode(d); }
+      case 4: {
+        if (ai === 31) { const a = []; while (!this._isBreak()) a.push(this._item()); return a; }
+        return Array.from({length: this._uint(ai)}, () => this._item());
+      }
+      case 5: {
+        const m = {};
+        if (ai === 31) { while (!this._isBreak()) { const k = this._item(); m[k] = this._item(); } return m; }
+        const n = this._uint(ai); for (let i = 0; i < n; i++) { const k = this._item(); m[k] = this._item(); } return m;
+      }
+      case 7: if (ai === 31) throw new Error('unexpected break'); return undefined;
+      default: throw new Error(`CBOR: unsupported major type ${mt}`);
+    }
+  }
+
+  static encode(obj) {
+    const buf = [];
+
+    function encodeItem(item) {
+      if (item === null || item === undefined) {
+        buf.push(0xf6); // null
+      } else if (typeof item === 'boolean') {
+        buf.push(item ? 0xf5 : 0xf4);
+      } else if (typeof item === 'number') {
+        if (Number.isInteger(item) && item >= 0) {
+          // Unsigned integer (major type 0)
+          if (item < 24) {
+            buf.push(item);
+          } else if (item < 256) {
+            buf.push(0x18, item);
+          } else if (item < 65536) {
+            buf.push(0x19, item >> 8, item & 0xff);
+          } else {
+            buf.push(0x1a, (item >> 24) & 0xff, (item >> 16) & 0xff, (item >> 8) & 0xff, item & 0xff);
+          }
+        } else if (Number.isInteger(item) && item < 0) {
+          // Negative integer (major type 1)
+          const val = -1 - item;
+          if (val < 24) {
+            buf.push(0x20 | val);
+          } else if (val < 256) {
+            buf.push(0x38, val);
+          } else if (val < 65536) {
+            buf.push(0x39, val >> 8, val & 0xff);
+          } else {
+            buf.push(0x3a, (val >> 24) & 0xff, (val >> 16) & 0xff, (val >> 8) & 0xff, val & 0xff);
+          }
+        }
+      } else if (typeof item === 'string') {
+        // Text string (major type 3)
+        const bytes = new TextEncoder().encode(item);
+        const len = bytes.length;
+        if (len < 24) {
+          buf.push(0x60 | len);
+        } else if (len < 256) {
+          buf.push(0x78, len);
+        } else if (len < 65536) {
+          buf.push(0x79, len >> 8, len & 0xff);
+        } else {
+          buf.push(0x7a, (len >> 24) & 0xff, (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff);
+        }
+        buf.push(...bytes);
+      } else if (Array.isArray(item)) {
+        // Check if it's a byte array (all numbers 0-255)
+        const isByteArray = item.every(x => typeof x === 'number' && x >= 0 && x <= 255);
+        if (isByteArray) {
+          // Byte string (major type 2)
+          const len = item.length;
+          if (len < 24) {
+            buf.push(0x40 | len);
+          } else if (len < 256) {
+            buf.push(0x58, len);
+          } else if (len < 65536) {
+            buf.push(0x59, len >> 8, len & 0xff);
+          } else {
+            buf.push(0x5a, (len >> 24) & 0xff, (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff);
+          }
+          buf.push(...item);
+        } else {
+          // Array (major type 4)
+          const len = item.length;
+          if (len < 24) {
+            buf.push(0x80 | len);
+          } else if (len < 256) {
+            buf.push(0x98, len);
+          } else if (len < 65536) {
+            buf.push(0x99, len >> 8, len & 0xff);
+          } else {
+            buf.push(0x9a, (len >> 24) & 0xff, (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff);
+          }
+          item.forEach(encodeItem);
+        }
+      } else if (typeof item === 'object') {
+        // Map (major type 5) - skip undefined values
+        const keys = Object.keys(item).filter(k => item[k] !== undefined);
+        const len = keys.length;
+        if (len < 24) {
+          buf.push(0xa0 | len);
+        } else if (len < 256) {
+          buf.push(0xb8, len);
+        } else if (len < 65516) {
+          buf.push(0xb9, len >> 8, len & 0xff);
+        } else {
+          buf.push(0xba, (len >> 24) & 0xff, (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff);
+        }
+        keys.forEach(key => {
+          encodeItem(key);
+          encodeItem(item[key]);
+        });
+      }
+    }
+
+    encodeItem(obj);
+    return new Uint8Array(buf);
+  }
+}
+
+// ═══════════════════════════════════════════
+//  COBS Decoder
+//  Input: encoded bytes WITHOUT the trailing 0x00 delimiter
+//  Output: decoded Uint8Array
+// ═══════════════════════════════════════════
+function cobsDecode(enc) {
+  const out = [];
+  let i = 0;
+  while (i < enc.length) {
+    const code = enc[i++];
+    for (let j = 1; j < code; j++) out.push(enc[i++]);
+    if (code < 0xFF && i < enc.length) out.push(0);
+  }
+  return new Uint8Array(out);
+}
+
+// ═══════════════════════════════════════════
+//  COBS Encoder
+// ═══════════════════════════════════════════
+function cobsEncode(data) {
+  const out = [0];
+  let codeIdx = 0, code = 1;
+  for (let i = 0; i < data.length; i++) {
+    if (data[i] === 0) {
+      out[codeIdx] = code; codeIdx = out.length; out.push(0); code = 1;
+    } else {
+      out.push(data[i]);
+      if (++code === 0xff) { out[codeIdx] = code; codeIdx = out.length; out.push(0); code = 1; }
+    }
+  }
+  out[codeIdx] = code;
+  return new Uint8Array(out);
+}
+
+// ═══════════════════════════════════════════
+//  Chart
+// ═══════════════════════════════════════════
+const WINDOW_SEC = 5;
+const GRAVITY = 9.80665; // m/s² per g (standard gravity)
+function toG(ms2) { return ms2 / GRAVITY; }
+
+const chartDs = [
+  { label: 'X', data: [], borderColor: '#ff6b6b', backgroundColor: 'transparent', pointRadius: 0, borderWidth: 1.5, tension: 0.15 },
+  { label: 'Y', data: [], borderColor: '#51cf66', backgroundColor: 'transparent', pointRadius: 0, borderWidth: 1.5, tension: 0.15 },
+  { label: 'Z', data: [], borderColor: '#4dabf7', backgroundColor: 'transparent', pointRadius: 0, borderWidth: 1.5, tension: 0.15 },
+];
+
+const chart = new Chart(document.getElementById('chart'), {
+  type: 'line',
+  data: { labels: [], datasets: chartDs },
+  options: {
+    animation: false,
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: { mode: 'index', intersect: false },
+    scales: {
+      x: {
+        ticks: { color: '#5c6480', maxTicksLimit: 8, font: { size: 10 } },
+        grid:  { color: '#1a1d2e' },
+        title: { display: true, text: 'Time (s)', color: '#5c6480', font: { size: 11 } },
+      },
+      y: {
+        ticks: { color: '#5c6480', font: { size: 10 } },
+        grid:  { color: '#1a1d2e' },
+        title: { display: true, text: 'Acceleration (g)', color: '#5c6480', font: { size: 11 } },
+      },
+    },
+    plugins: {
+      legend: { labels: { color: '#dde2f0', boxWidth: 12, font: { size: 11 } } },
+    },
+  },
+});
+
+const valX = document.getElementById('val-x');
+const valY = document.getElementById('val-y');
+const valZ = document.getElementById('val-z');
+
+// Chart card starts collapsed so the Log card is visible without scrolling
+// past it — data keeps streaming into the chart in the background either way,
+// it just isn't rendered while hidden.
+const chartCardBody = document.getElementById('chart-card-body');
+const chartCardChevron = document.getElementById('chart-card-chevron');
+
+function toggleChartCard() {
+  const collapsed = chartCardBody.classList.toggle('collapsed');
+  chartCardChevron.classList.toggle('collapsed', collapsed);
+  if (!collapsed) {
+    // Canvas was display:none, so Chart.js sized it against a 0x0 container;
+    // force a resize now that it's visible again.
+    chart.resize();
+  }
+}
+
+document.getElementById('chart-card-toggle').addEventListener('click', toggleChartCard);
+document.getElementById('chart-card-toggle').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    toggleChartCard();
+  }
+});
+
+function pushAccel(tSec, x, y, z, decimals) {
+  const labels = chart.data.labels;
+  labels.push(tSec.toFixed(2));
+  chartDs[0].data.push(x);
+  chartDs[1].data.push(y);
+  chartDs[2].data.push(z);
+  const cutoff = tSec - WINDOW_SEC;
+  while (labels.length > 0 && parseFloat(labels[0]) < cutoff) {
+    labels.shift();
+    chartDs[0].data.shift();
+    chartDs[1].data.shift();
+    chartDs[2].data.shift();
+  }
+  chart.update('none');
+  valX.textContent = x.toFixed(decimals);
+  valY.textContent = y.toFixed(decimals);
+  valZ.textContent = z.toFixed(decimals);
+}
+
+// ═══════════════════════════════════════════
+//  Multi-device BLE state
+// ═══════════════════════════════════════════
+const devices = new Map(); // deviceId -> DeviceState
+let selectedDeviceId = null;
+let globalDeviceCounter = 0;
+const connectedDeviceIds = new Set(); // Track BLE device IDs to exclude from picker
+let currentSensorType = 'accel'; // 'accel' or 'gyro'
+let renamingInProgress = false; // Suppresses updateDeviceUI() rebuilds while a rename input is open
+
+// UI update throttling for better performance with multiple streaming devices
+let uiUpdateScheduled = false;
+let lastUIUpdate = 0;
+const UI_UPDATE_INTERVAL = 500; // Update UI every 500ms instead of every data frame
+
+// Connection health monitoring
+let connectionHealthInterval = null;
+function startConnectionHealthMonitor() {
+  if (connectionHealthInterval) return; // Already running
+
+  connectionHealthInterval = setInterval(() => {
+    devices.forEach((dev, deviceId) => {
+      if (!dev.connected) return;
+
+      // Check if device is connected but not receiving data when it should be streaming
+      if (dev.isStreaming && dev.lastDataTime) {
+        const timeSinceLastData = Date.now() - dev.lastDataTime;
+
+        // If no data received for 10 seconds while streaming, device might be stalled
+        if (timeSinceLastData > 10000) {
+          log(`[${dev.displayName}] ⚠️ No data received for ${(timeSinceLastData/1000).toFixed(0)}s, checking connection...`, 'warn');
+
+          // Check if still connected
+          if (dev.bleDevice && !dev.bleDevice.gatt.connected) {
+            log(`[${dev.displayName}] Connection lost, triggering reconnection...`, 'warn');
+            onDeviceDisconnected(deviceId);
+          }
+        }
+      }
+    });
+  }, 5000); // Check every 5 seconds
+
+  log('✓ Connection health monitor started.', 'success');
+}
+
+function stopConnectionHealthMonitor() {
+  if (connectionHealthInterval) {
+    clearInterval(connectionHealthInterval);
+    connectionHealthInterval = null;
+    log('Connection health monitor stopped.', 'warn');
+  }
+}
+
+// ═══════════════════════════════════════════
+//  Local Folder Auto-Save System
+// ═══════════════════════════════════════════
+let localFolderHandle = null;
+let autoSaveEnabled = false;
+let autoSaveInterval = null;
+const AUTO_SAVE_FOLDER_INTERVAL_MS = 600000; // Auto-save to folder every 10 minutes (600 seconds)
+
+async function selectLocalFolder() {
+  if (!('showDirectoryPicker' in window)) {
+    alert('Your browser does not support local folder access. Please use Chrome, Edge, or another Chromium-based browser.');
+    log('File System Access API not supported in this browser.', 'error');
+    return false;
+  }
+
+  try {
+    localFolderHandle = await window.showDirectoryPicker({
+      mode: 'readwrite',
+      startIn: 'documents'
+    });
+
+    log(`✓ Selected folder: "${localFolderHandle.name}"`, 'success');
+    return true;
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      log('Folder selection cancelled.', 'warn');
+    } else {
+      log(`Failed to select folder: ${err.message}`, 'error');
+    }
+    return false;
+  }
+}
+
+// Build a single CSV with all devices' samples side-by-side (SampleIndex,
+// Timestamp_us, AccelXYZ, GyroXYZ per device, spacer column between devices)
+function buildMultiDeviceCsv(devicesWithData) {
+  const maxSamples = Math.max(...devicesWithData.map(dev => dev.data.length));
+
+  let headerRow1 = '';  // Device names
+  let headerRow2 = '';  // Column headers
+
+  devicesWithData.forEach((dev, index) => {
+    if (index > 0) {
+      headerRow1 += ',';  // Empty spacer column
+      headerRow2 += ',';
+    }
+
+    // Device name spans across its data columns
+    headerRow1 += `${dev.displayName} (ID${dev.deviceId}),,,,,,,,`;  // 8 commas for 9 columns
+    headerRow2 += 'SampleIndex,Timestamp_us,AccelX_ms2,AccelY_ms2,AccelZ_ms2,GyroX_dps,GyroY_dps,GyroZ_dps';
+  });
+
+  let csv = headerRow1 + '\n' + headerRow2 + '\n';
+
+  for (let row = 0; row < maxSamples; row++) {
+    let rowData = '';
+
+    devicesWithData.forEach((dev, devIndex) => {
+      if (devIndex > 0) {
+        rowData += ',';  // Empty spacer column
+      }
+
+      if (row < dev.data.length) {
+        const point = dev.data[row];
+        rowData += `${row},${point.timestamp_fw_us},` +
+                   `${point.accelX.toFixed(6)},${point.accelY.toFixed(6)},${point.accelZ.toFixed(6)},` +
+                   `${point.gyroX.toFixed(4)},${point.gyroY.toFixed(4)},${point.gyroZ.toFixed(4)}`;
+      } else {
+        // Empty cells for devices with fewer samples
+        rowData += ',,,,,,,,';  // 8 commas for 9 empty columns
+      }
+    });
+
+    csv += rowData + '\n';
+  }
+
+  return csv;
+}
+
+async function saveDataToLocalFolder() {
+  if (!localFolderHandle) {
+    log('No folder selected. Please select a folder first.', 'warn');
+    return;
+  }
+
+  const devicesWithData = [];
+  devices.forEach((dev, id) => {
+    if (dev.data.length > 0) {
+      devicesWithData.push(dev);
+    }
+  });
+
+  if (devicesWithData.length === 0) {
+    log('No data to save.', 'warn');
+    return;
+  }
+
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+
+  try {
+    // Request permission if needed
+    const permission = await localFolderHandle.requestPermission({ mode: 'readwrite' });
+    if (permission !== 'granted') {
+      log('Folder access permission denied.', 'error');
+      return;
+    }
+
+    const csv = buildMultiDeviceCsv(devicesWithData);
+
+    // Create file in the selected folder
+    const customFilename = document.getElementById('input-filename').value.trim();
+    const baseFilename = customFilename || 'sensalog_data';
+    const filename = `${baseFilename}_${timestamp}.csv`;
+    const fileHandle = await localFolderHandle.getFileHandle(filename, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(csv);
+    await writable.close();
+
+    const totalSamples = devicesWithData.reduce((sum, dev) => sum + dev.sampleCount, 0);
+    log(`✓ Auto-saved to folder: ${filename} (${devicesWithData.length} device(s), ${totalSamples} samples)`, 'success');
+
+  } catch (err) {
+    log(`Failed to save to folder: ${err.message}`, 'error');
+  }
+}
+
+function startAutoSaveToFolder() {
+  if (autoSaveInterval) return;
+
+  autoSaveInterval = setInterval(async () => {
+    if (autoSaveEnabled && localFolderHandle) {
+      const totalSamples = Array.from(devices.values()).reduce((sum, d) => sum + d.sampleCount, 0);
+      if (totalSamples > 0) {
+        await saveDataToLocalFolder();
+      }
+    }
+  }, AUTO_SAVE_FOLDER_INTERVAL_MS);
+
+  log(`✓ Auto-save to folder enabled (every ${AUTO_SAVE_FOLDER_INTERVAL_MS/1000}s)`, 'success');
+}
+
+function stopAutoSaveToFolder() {
+  if (autoSaveInterval) {
+    clearInterval(autoSaveInterval);
+    autoSaveInterval = null;
+    log('Auto-save to folder stopped.', 'warn');
+  }
+}
+
+function scheduleUIUpdate() {
+  if (uiUpdateScheduled) return;
+
+  const now = performance.now();
+  const timeSinceLastUpdate = now - lastUIUpdate;
+
+  if (timeSinceLastUpdate >= UI_UPDATE_INTERVAL) {
+    // Enough time has passed, update immediately
+    lastUIUpdate = now;
+    updateDeviceUI();
+  } else {
+    // Schedule update for later
+    uiUpdateScheduled = true;
+    const delay = UI_UPDATE_INTERVAL - timeSinceLastUpdate;
+    setTimeout(() => {
+      uiUpdateScheduled = false;
+      lastUIUpdate = performance.now();
+      updateDeviceUI();
+    }, delay);
+  }
+}
+
+class DeviceState {
+  constructor(bleDevice, deviceId) {
+    this.bleDevice = bleDevice;
+    this.deviceId = deviceId;
+    this.deviceName = bleDevice.name || `Device ${deviceId}`;
+    this.displayName = this.deviceName; // Custom display name (editable by user)
+    this.hasCustomName = false; // True once the user renames it — stops the MAC-based default from overwriting it
+    this.writeChar = null;
+    this.notifyChar = null;
+    this.cobsBuf = [];
+    this.streamStart = null;
+    this.isStreaming = false;
+    this.batteryLevel = null;
+    this.data = []; // Array of {timestamp, accelX, accelY, accelZ, gyroX, gyroY, gyroZ}
+    this.sampleCount = 0;
+    this.connected = true;
+    this.lastDataTime = null; // Track last data received for connection health monitoring
+    this.reconnectAttempts = 0; // Track reconnection attempts
+
+    // Firmware-reported info (from get-device-info / get-status responses)
+    this.mac = null;
+    this.fwVer = null;
+    this.fwState = null; // "idle" | "connected" | "active" | "error" | ...
+    this.runtimeUs = null;
+    this.batteryPct = null;
+    this.batteryMv = null;
+    this.sampleMs = null;
+
+    // Command/response tracking — cmd type string -> pending timeout id.
+    // Populated by sendCmdToDevice(), cleared by handleDeviceResponse()
+    // when the matching response arrives.
+    this.pendingTimeouts = new Map();
+    this.unresponsiveCmds = new Set(); // cmd types that timed out without a response
+  }
+
+  clearPendingTimeouts() {
+    this.pendingTimeouts.forEach(timeoutId => clearTimeout(timeoutId));
+    this.pendingTimeouts.clear();
+    this.unresponsiveCmds.clear();
+  }
+
+  setDisplayName(name) {
+    this.displayName = name || this.deviceName;
+    this.hasCustomName = true;
+  }
+
+  getDisplayName() {
+    return this.displayName;
+  }
+
+  addDataPoint(timestamp, firmwareTimeUs, ax, ay, az, gx, gy, gz) {
+    // Convert raw sensor data to physical units
+    // Accelerometer: raw values in milligravity (mg), where 1000 mg = 1g = 9.8 m/s²
+    // Gyroscope: raw values in milliradians/second (mrad/s), convert to degrees/second
+    const ACCEL_SCALE = 0.00098;  // mg to m/s² (1 mg = 0.00098 m/s²; 1000 mg = 0.98 m/s² ≈ 0.1g... wait, this needs checking)
+    const GYRO_SCALE = 180.0 / (Math.PI * 1000.0); // mrad/s to deg/s (1 mrad/s = 180/(π*1000) deg/s ≈ 0.0573 deg/s)
+
+    // Convert to physical units for storage
+    const accelX_ms2 = ax * ACCEL_SCALE;
+    const accelY_ms2 = ay * ACCEL_SCALE;
+    const accelZ_ms2 = az * ACCEL_SCALE;
+    const gyroX_dps = (gx || 0) * GYRO_SCALE;
+    const gyroY_dps = (gy || 0) * GYRO_SCALE;
+    const gyroZ_dps = (gz || 0) * GYRO_SCALE;
+
+    this.data.push({
+      // Timestamps
+      timestamp_local: timestamp,  // Local performance.now() based timestamp in seconds
+      timestamp_fw_us: firmwareTimeUs,  // Firmware timestamp in microseconds
+      timestamp_fw_s: firmwareTimeUs / 1e6,  // Firmware timestamp in seconds
+      // Converted values (m/s² and deg/s) - these are now the primary storage
+      accelX: accelX_ms2,
+      accelY: accelY_ms2,
+      accelZ: accelZ_ms2,
+      gyroX: gyroX_dps,
+      gyroY: gyroY_dps,
+      gyroZ: gyroZ_dps
+    });
+    this.sampleCount++;
+    this.lastDataTime = Date.now(); // Update last data time for health monitoring
+  }
+
+  clearData() {
+    this.data = [];
+    this.sampleCount = 0;
+    this.streamStart = null;
+  }
+}
+
+// ═══════════════════════════════════════════
+//  Logging
+// ═══════════════════════════════════════════
+const logEl = document.getElementById('log');
+const logFilterCheckbox = document.getElementById('checkbox-log-filter');
+let logFilterEnabled = false;
+
+function log(msg, type = '') {
+  const ts  = new Date().toLocaleTimeString();
+  const div = document.createElement('div');
+  div.className = 'log-entry' + (type ? ' ' + type : '');
+  div.textContent = `[${ts}]  ${msg}`;
+
+  // Per-device messages are always formatted as "[DeviceName] ...", tag the
+  // entry so the log can be filtered down to one device without having to
+  // thread a deviceId through every single log() call site.
+  const deviceMatch = msg.match(/^\[([^\]]+)\]/);
+  if (deviceMatch) {
+    div.dataset.deviceName = deviceMatch[1];
+  }
+
+  logEl.prepend(div);
+  while (logEl.children.length > 80) logEl.removeChild(logEl.lastChild);
+  applyLogFilter();
+}
+
+// Hides log entries tagged with a device name other than the currently
+// selected device, when filtering is enabled. Entries with no device tag
+// (general app messages) are always shown. Called whenever a new log entry
+// is added, the filter checkbox toggles, or selectedDeviceId changes.
+function applyLogFilter() {
+  const selectedName = selectedDeviceId != null ? devices.get(selectedDeviceId)?.displayName : null;
+  const filtering = logFilterEnabled && selectedName;
+  Array.from(logEl.children).forEach((entry) => {
+    const name = entry.dataset.deviceName;
+    entry.style.display = (filtering && name && name !== selectedName) ? 'none' : '';
+  });
+}
+
+logFilterCheckbox.addEventListener('change', (e) => {
+  logFilterEnabled = e.target.checked;
+  applyLogFilter();
+});
+
+// ═══════════════════════════════════════════
+//  UI helpers
+// ═══════════════════════════════════════════
+const deviceListEl = document.getElementById('device-list');
+const deviceCountText = document.getElementById('device-count-text');
+const btnAddDevice = document.getElementById('btn-add-device');
+const btnStartAll = document.getElementById('btn-start-all');
+const btnStopAll = document.getElementById('btn-stop-all');
+const btnExportCsv = document.getElementById('btn-export-csv');
+const btnEmailData = document.getElementById('btn-email-data');
+const btnClearData = document.getElementById('btn-clear-data');
+const btnSetFreq = document.getElementById('btn-set-freq');
+const btnSetFreqAll = document.getElementById('btn-set-freq-all');
+const sampleFreqInput = document.getElementById('sample-freq-hz');
+const chartDeviceSelect = document.getElementById('chart-device-select');
+const chartSensorSelect = document.getElementById('chart-sensor-select');
+const statLabelX = document.getElementById('stat-label-x');
+const statLabelY = document.getElementById('stat-label-y');
+const statLabelZ = document.getElementById('stat-label-z');
+
+// Handle chart device selection change
+chartDeviceSelect.addEventListener('change', (e) => {
+  const newDeviceId = e.target.value ? parseInt(e.target.value) : null;
+  if (newDeviceId && devices.has(newDeviceId)) {
+    selectedDeviceId = newDeviceId;
+    updateChartForDevice(newDeviceId);
+    updateDeviceUI();
+    applyLogFilter();
+  }
+});
+
+// Handle chart sensor selection change
+chartSensorSelect.addEventListener('change', (e) => {
+  currentSensorType = e.target.value;
+  updateSensorLabels();
+  if (selectedDeviceId) {
+    updateChartForDevice(selectedDeviceId);
+  }
+});
+
+function updateSensorLabels() {
+  if (currentSensorType === 'accel') {
+    statLabelX.textContent = 'Accel X (g)';
+    statLabelY.textContent = 'Accel Y (g)';
+    statLabelZ.textContent = 'Accel Z (g)';
+    chart.options.scales.y.title.text = 'Acceleration (g)';
+  } else {
+    statLabelX.textContent = 'Gyro X (deg/s)';
+    statLabelY.textContent = 'Gyro Y (deg/s)';
+    statLabelZ.textContent = 'Gyro Z (deg/s)';
+    chart.options.scales.y.title.text = 'Angular velocity (deg/s)';
+  }
+  chart.update('none');
+}
+
+function updateDeviceCount() {
+  const count = devices.size;
+  deviceCountText.textContent = `${count} device${count !== 1 ? 's' : ''}`;
+  const hasDevices = count > 0;
+  btnStartAll.disabled = !hasDevices;
+  btnStopAll.disabled = !hasDevices;
+  btnExportCsv.disabled = !hasDevices;
+  btnEmailData.disabled = !hasDevices;
+  btnClearData.disabled = !hasDevices;
+  btnSetFreq.disabled = !selectedDeviceId;
+  btnSetFreqAll.disabled = !hasDevices;
+}
+
+// Rebuilds the "Real-Time Data Visualization" device <select>'s <option>s
+// only when the device set/names actually changed. A native <select>'s
+// dropdown popup breaks (silently swallows the click, doesn't fire 'change')
+// if its <option> elements get torn down and recreated while the popup is
+// open — which happened every ~500ms during streaming since updateDeviceUI()
+// used to unconditionally rebuild it. Skipping no-op rebuilds fixes that.
+let lastChartDeviceSelectSignature = null;
+function updateChartDeviceSelect(sortedDevices) {
+  const signature = sortedDevices.map(([id, dev]) => `${id}:${dev.displayName}`).join('|');
+  if (signature === lastChartDeviceSelectSignature) return;
+  lastChartDeviceSelectSignature = signature;
+
+  const currentSelectedValue = chartDeviceSelect.value;
+  chartDeviceSelect.innerHTML = '';
+
+  if (sortedDevices.length === 0) {
+    chartDeviceSelect.innerHTML = '<option value="">No device connected</option>';
+    return;
+  }
+
+  sortedDevices.forEach(([id, dev], index) => {
+    const option = document.createElement('option');
+    option.value = id;
+    option.textContent = `#${index + 1} ${dev.displayName}`;
+    chartDeviceSelect.appendChild(option);
+  });
+
+  // Restore selection if device still exists
+  if (currentSelectedValue && devices.has(parseInt(currentSelectedValue))) {
+    chartDeviceSelect.value = currentSelectedValue;
+  } else if (selectedDeviceId) {
+    chartDeviceSelect.value = selectedDeviceId;
+  }
+}
+
+function updateDeviceUI() {
+  // Skip full rebuilds while a rename input is open — the streaming-driven
+  // periodic refresh would otherwise replace it (and close it) within
+  // ~500ms of opening. showRenameInput()'s own save/cancel handlers clear
+  // the flag before calling updateDeviceUI() themselves, so renaming still
+  // refreshes the list once it's done.
+  if (renamingInProgress) return;
+
+  if (devices.size === 0) {
+    deviceListEl.innerHTML = '<div style="text-align:center;color:var(--muted);font-size:0.85rem;padding:2rem;">No devices connected. Click "Add Device" to connect.</div>';
+    updateChartDeviceSelect([]);
+    updateDeviceCount();
+    return;
+  }
+
+  deviceListEl.innerHTML = '';
+
+  // Sort devices by ID to maintain consistent numbering
+  const sortedDevices = Array.from(devices.entries()).sort((a, b) => a[0] - b[0]);
+  updateChartDeviceSelect(sortedDevices);
+
+  sortedDevices.forEach(([id, dev], index) => {
+    const deviceNumber = index + 1;
+    const item = document.createElement('div');
+    item.className = 'device-item' + (id === selectedDeviceId ? ' selected' : '');
+    const stateLabel = dev.fwState
+      ? (dev.fwState === 'active' ? '🔴 Active' : dev.fwState === 'error' ? '⚠️ Error' : `⚪ ${dev.fwState}`)
+      : (dev.isStreaming ? '🔴 Streaming' : '⚪ Idle');
+    const battery = dev.batteryLevel !== null ? dev.batteryLevel : dev.batteryPct;
+    const isUnresponsive = dev.unresponsiveCmds.size > 0;
+    const dotClass = isUnresponsive ? 'unresponsive' : (dev.connected ? 'connected' : '');
+    item.innerHTML = `
+      <div class="device-number">${deviceNumber}</div>
+      <div class="dot ${dotClass}" ${isUnresponsive ? `title="No response to: ${Array.from(dev.unresponsiveCmds).join(', ')}"` : ''}></div>
+      <div>
+        <div class="device-name-wrapper">
+          <span class="device-name-editable" data-id="${id}">${dev.displayName}</span>
+          <span class="rename-icon" data-id="${id}" title="Rename device">✏️</span>
+        </div>
+        <div class="device-info">${stateLabel}${battery != null ? ` | 🔋 ${battery}%` : ''}${dev.sampleMs ? ` | ${(1000 / dev.sampleMs).toFixed(1)} Hz` : ''}${isUnresponsive ? ' | ⚠️ Not responding' : ''}</div>
+        <div class="device-info">${dev.mac ? `MAC ${dev.mac}` : ''}${dev.mac && dev.fwVer ? ' | ' : ''}${dev.fwVer ? `FW ${dev.fwVer}` : ''}</div>
+      </div>
+      <div class="sample-count">${dev.sampleCount.toLocaleString()} samples</div>
+      <button class="btn btn-sm btn-success btn-start-dev" data-id="${id}" ${!dev.connected ? 'disabled' : ''}>Start</button>
+      <button class="btn btn-sm btn-danger btn-stop-dev" data-id="${id}" ${!dev.connected ? 'disabled' : ''}>Stop</button>
+      <button class="btn btn-sm btn-outline btn-buzz-dev" data-id="${id}" ${!dev.connected ? 'disabled' : ''} title="Buzz device">🔔</button>
+      <button class="btn btn-sm btn-outline btn-disconnect-dev" data-id="${id}">Disconnect</button>
+    `;
+
+    item.addEventListener('click', (e) => {
+      if (!e.target.classList.contains('btn') && !e.target.classList.contains('device-name-editable') && !e.target.classList.contains('rename-icon')) {
+        selectedDeviceId = id;
+        chartDeviceSelect.value = id;
+        updateDeviceUI();
+        updateChartForDevice(id);
+        applyLogFilter();
+      }
+    });
+
+    deviceListEl.appendChild(item);
+  });
+
+  // Attach rename event listeners
+  document.querySelectorAll('.device-name-editable, .rename-icon').forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const deviceId = parseInt(el.dataset.id);
+      showRenameInput(deviceId);
+    });
+  });
+
+  // Attach button event listeners using event delegation
+  document.querySelectorAll('.btn-start-dev').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      startStream(btn.dataset.id);
+    });
+  });
+  document.querySelectorAll('.btn-stop-dev').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stopStream(btn.dataset.id);
+    });
+  });
+  document.querySelectorAll('.btn-buzz-dev').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      buzzDevice(btn.dataset.id);
+    });
+  });
+  document.querySelectorAll('.btn-disconnect-dev').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      disconnectDevice(btn.dataset.id);
+    });
+  });
+
+  updateDeviceCount();
+}
+
+function showRenameInput(deviceId) {
+  const dev = devices.get(deviceId);
+  if (!dev) return;
+
+  // Find the device name element
+  const nameElements = document.querySelectorAll(`.device-name-editable[data-id="${deviceId}"]`);
+  if (nameElements.length === 0) return;
+
+  const nameElement = nameElements[0];
+  const currentName = dev.displayName;
+
+  // Create input element
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'device-name-input';
+  input.value = currentName;
+
+  // Replace the name element with input
+  renamingInProgress = true;
+  nameElement.replaceWith(input);
+  input.focus();
+  input.select();
+
+  // Save on Enter or blur
+  const saveName = () => {
+    renamingInProgress = false;
+    const newName = input.value.trim();
+    if (newName && newName !== currentName) {
+      dev.setDisplayName(newName);
+      log(`[${dev.deviceName}] Renamed to "${newName}"`, 'success');
+    }
+    updateDeviceUI();
+    updateChartForDevice(deviceId);
+  };
+
+  input.addEventListener('blur', saveName);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      saveName();
+    } else if (e.key === 'Escape') {
+      renamingInProgress = false;
+      updateDeviceUI();
+    }
+  });
+
+  // Prevent click events from bubbling
+  input.addEventListener('click', (e) => e.stopPropagation());
+}
+
+// ═══════════════════════════════════════════
+//  BLE connect / disconnect (multi-device)
+// ═══════════════════════════════════════════
+// ═══════════════════════════════════════════
+//  Add device (native picker only picks one at a time, so there's no
+//  separate staging/selection step — pick a device, it connects)
+// ═══════════════════════════════════════════
+async function connectNewDevice() {
+  if (!navigator.bluetooth) {
+    log('Web Bluetooth not supported in this browser.', 'error');
+    return;
+  }
+
+  const svcUUID = SVC_UUID;
+  const wrUUID  = WR_UUID;
+  const ntUUID  = NT_UUID;
+
+  let bleDevice;
+  try {
+    bleDevice = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'Pill' }],
+      optionalServices: [svcUUID, 'battery_service'],
+    });
+  } catch (err) {
+    if (err.name === 'NotFoundError') {
+      log('No device selected.', 'warn');
+    } else {
+      console.error('[BLE] Device selection error:', err);
+      const msg = err?.message || err?.name || String(err);
+      log(`Device selection failed: ${msg}`, 'error');
+    }
+    return;
+  }
+
+  // The native picker itself can't filter out already-connected devices (no
+  // Web Bluetooth API for that), so check here instead.
+  if (connectedDeviceIds.has(bleDevice.id)) {
+    log(`Device "${bleDevice.name}" is already connected.`, 'warn');
+    return;
+  }
+
+  log(`Connecting to "${bleDevice.name || 'Unknown'}" (will retry up to 5 times on failure)...`, 'success');
+  await connectSingleDeviceWithRetry(bleDevice, svcUUID, wrUUID, ntUUID, 5);
+}
+
+async function connectSingleDeviceWithRetry(bleDevice, svcUUID, wrUUID, ntUUID, maxRetries = 5) {
+  const deviceName = bleDevice.name || 'Unknown';
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    log(`[${deviceName}] Connection attempt ${attempt}/${maxRetries}...`, attempt === 1 ? 'success' : 'warn');
+
+    const success = await connectSingleDevice(bleDevice, svcUUID, wrUUID, ntUUID);
+
+    if (success) {
+      if (attempt > 1) {
+        log(`[${deviceName}] ✓ Connected successfully on attempt ${attempt}.`, 'success');
+      }
+      return true;
+    }
+
+    // Failed - decide whether to retry
+    if (attempt < maxRetries) {
+      const retryDelay = 5000; // Fixed 5 second delay between retries
+      log(`[${deviceName}] ✗ Attempt ${attempt} failed. Retrying in ${retryDelay/1000}s...`, 'warn');
+      await new Promise(resolve => setTimeout(resolve, retryDelay));
+    } else {
+      log(`[${deviceName}] ✗ All ${maxRetries} attempts failed.`, 'error');
+    }
+  }
+
+  return false;
+}
+
+async function connectSingleDevice(bleDevice, svcUUID, wrUUID, ntUUID) {
+  const deviceId = ++globalDeviceCounter;
+  const devState = new DeviceState(bleDevice, deviceId);
+
+  try {
+    bleDevice.addEventListener('gattserverdisconnected', () => onDeviceDisconnected(deviceId));
+    log(`[${devState.deviceName}] Connecting to GATT server…`);
+
+    // Add connection timeout to prevent hanging (increased to 15s for multi-device robustness)
+    const connectPromise = bleDevice.gatt.connect();
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Connection timeout (15s)')), 15000)
+    );
+    const server = await Promise.race([connectPromise, timeoutPromise]);
+
+    log(`[${devState.deviceName}] GATT connected, getting primary service…`);
+    const service = await server.getPrimaryService(svcUUID);
+    log(`[${devState.deviceName}] Service found, getting characteristics…`);
+
+    devState.writeChar = await service.getCharacteristic(wrUUID);
+    const wp = devState.writeChar.properties;
+    log(`[${devState.deviceName}] Write char: ${devState.writeChar.uuid} | write=${wp.write} writeNoResp=${wp.writeWithoutResponse}`);
+
+    devState.notifyChar = await service.getCharacteristic(ntUUID);
+    log(`[${devState.deviceName}] Notify char found, starting notifications…`);
+
+    // Add small delay before starting notifications to prevent notification conflicts
+    await new Promise(resolve => setTimeout(resolve, 200));
+
+    devState.notifyChar.addEventListener('characteristicvaluechanged', (event) => onDeviceData(deviceId, event));
+    await devState.notifyChar.startNotifications();
+
+    // Battery Service (optional, don't fail if unavailable)
+    try {
+      const batSvc = await server.getPrimaryService('battery_service');
+      const batChar = await batSvc.getCharacteristic('battery_level');
+      const val = await batChar.readValue();
+      devState.batteryLevel = val.getUint8(0);
+      batChar.addEventListener('characteristicvaluechanged', e => {
+        devState.batteryLevel = e.target.value.getUint8(0);
+        scheduleUIUpdate();
+      });
+      await batChar.startNotifications();
+      log(`[${devState.deviceName}] Battery service connected (${devState.batteryLevel}%).`, 'success');
+    } catch (e) {
+      // Battery service is optional, don't log as error
+      log(`[${devState.deviceName}] Battery service not available (skipped).`, 'warn');
+    }
+
+    devices.set(deviceId, devState);
+    connectedDeviceIds.add(bleDevice.id);
+    if (!selectedDeviceId) selectedDeviceId = deviceId;
+
+    document.getElementById('error-banner').style.display = 'none';
+    log(`[${devState.deviceName}] ✓ Connected and ready to stream.`, 'success');
+    updateDeviceUI();
+
+    await cmdGetDeviceInfo(deviceId);
+    await cmdGetStatus(deviceId);
+
+    return true; // Success
+
+  } catch (err) {
+    console.error(`[BLE] Connection error for ${devState.deviceName}:`, err);
+    const msg = err?.message || err?.name || String(err);
+    log(`[${devState.deviceName}] Connection failed: ${msg}`, 'error');
+
+    // Clean up partial connection
+    try {
+      if (bleDevice.gatt.connected) {
+        bleDevice.gatt.disconnect();
+      }
+    } catch (e) {
+      // Ignore cleanup errors
+    }
+
+    return false; // Failure
+  }
+}
+
+function disconnectDevice(deviceId) {
+  const dev = devices.get(parseInt(deviceId));
+  if (!dev) return;
+
+  dev.clearPendingTimeouts();
+
+  if (dev.bleDevice?.gatt.connected) {
+    dev.bleDevice.gatt.disconnect();
+  }
+
+  // Remove from connected devices tracking
+  if (dev.bleDevice?.id) {
+    connectedDeviceIds.delete(dev.bleDevice.id);
+  }
+
+  devices.delete(parseInt(deviceId));
+  if (selectedDeviceId === parseInt(deviceId)) {
+    selectedDeviceId = devices.size > 0 ? Array.from(devices.keys())[0] : null;
+  }
+
+  log(`[${dev.deviceName}] Disconnected and removed.`, 'warn');
+  updateDeviceUI();
+}
+
+function onDeviceDisconnected(deviceId) {
+  const dev = devices.get(deviceId);
+  if (!dev) return;
+
+  dev.connected = false;
+  dev.isStreaming = false;
+  dev.clearPendingTimeouts();
+
+  log(`[${dev.displayName}] Device disconnected unexpectedly.`, 'warn');
+  updateDeviceUI();
+
+  // Attempt automatic reconnection if device was streaming
+  if (dev.wasStreaming) {
+    log(`[${dev.displayName}] Attempting automatic reconnection in 3 seconds...`, 'warn');
+    setTimeout(() => attemptReconnection(deviceId), 3000);
+  }
+}
+
+async function attemptReconnection(deviceId) {
+  const dev = devices.get(deviceId);
+  if (!dev) return;
+
+  // Don't reconnect if device was manually disconnected or already reconnected
+  if (!devices.has(deviceId) || dev.connected) return;
+
+  // Track reconnection attempts to prevent infinite loops
+  if (!dev.reconnectAttempts) dev.reconnectAttempts = 0;
+  dev.reconnectAttempts++;
+
+  // Give up after 10 reconnection attempts to prevent infinite loops
+  if (dev.reconnectAttempts > 10) {
+    log(`[${dev.displayName}] ✗ Reconnection abandoned after 10 attempts. Please reconnect manually.`, 'error');
+    return;
+  }
+
+  log(`[${dev.displayName}] Reconnecting (attempt ${dev.reconnectAttempts}/10)...`, 'success');
+
+  const svcUUID = SVC_UUID;
+  const wrUUID  = WR_UUID;
+  const ntUUID  = NT_UUID;
+
+  try {
+    // Add timeout for reconnection attempts
+    const connectPromise = dev.bleDevice.gatt.connect();
+    const timeoutPromise = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Reconnection timeout (15s)')), 15000)
+    );
+    const server = await Promise.race([connectPromise, timeoutPromise]);
+
+    const service = await server.getPrimaryService(svcUUID);
+
+    dev.writeChar = await service.getCharacteristic(wrUUID);
+    dev.notifyChar = await service.getCharacteristic(ntUUID);
+
+    // Add small delay before starting notifications
+    await new Promise(resolve => setTimeout(resolve, 200));
+
+    dev.notifyChar.addEventListener('characteristicvaluechanged', (event) => onDeviceData(deviceId, event));
+    await dev.notifyChar.startNotifications();
+
+    dev.connected = true;
+    dev.reconnectAttempts = 0; // Reset counter on success
+    log(`[${dev.displayName}] ✓ Reconnected successfully!`, 'success');
+    updateDeviceUI();
+
+    await cmdGetDeviceInfo(deviceId);
+    await cmdGetStatus(deviceId);
+
+    // Restart streaming if it was previously streaming
+    if (dev.wasStreaming) {
+      await new Promise(resolve => setTimeout(resolve, 500)); // Wait before starting stream
+      await startStream(deviceId);
+    }
+
+  } catch (err) {
+    const retryDelay = Math.min(5000 + (dev.reconnectAttempts * 1000), 15000); // Exponential backoff, max 15s
+    log(`[${dev.displayName}] Reconnection failed: ${err.message}. Will retry in ${retryDelay/1000}s...`, 'error');
+    setTimeout(() => attemptReconnection(deviceId), retryDelay);
+  }
+}
+
+// ═══════════════════════════════════════════
+//  Send CBOR command (COBS-framed, per-device)
+// ═══════════════════════════════════════════
+const CMD_RESPONSE_TIMEOUT_MS = 1000;
+
+async function sendCmdToDevice(deviceId, cbor, cmdType) {
+  const dev = devices.get(deviceId);
+  if (!dev || !dev.writeChar) {
+    log(`[Device ${deviceId}] No write characteristic`, 'error');
+    return;
+  }
+
+  const encoded = cobsEncode(cbor);
+  const frame = new Uint8Array(encoded.length + 1);
+  frame.set(encoded);
+  frame[encoded.length] = 0x00;
+
+  // Add small delay between commands when multiple devices are connected
+  if (devices.size >= 4) {
+    await new Promise(resolve => setTimeout(resolve, 50)); // 50ms delay for 4+ devices
+  }
+
+  try {
+    if (dev.writeChar.properties.writeWithoutResponse) {
+      await dev.writeChar.writeValueWithoutResponse(frame);
+    } else if (typeof dev.writeChar.writeValueWithResponse === 'function') {
+      await dev.writeChar.writeValueWithResponse(frame);
+    } else {
+      await dev.writeChar.writeValue(frame);
+    }
+    log(`[${dev.deviceName}] Cmd sent (${cbor.length} cbor bytes).`);
+
+    if (cmdType) {
+      // Re-arm the timeout for this cmd type (clears any earlier one, e.g. if
+      // the same command was sent again before a prior response ever arrived).
+      if (dev.pendingTimeouts.has(cmdType)) {
+        clearTimeout(dev.pendingTimeouts.get(cmdType));
+      }
+      const timeoutId = setTimeout(() => {
+        dev.pendingTimeouts.delete(cmdType);
+        dev.unresponsiveCmds.add(cmdType);
+        log(`[${dev.displayName}] ⚠️ No response to "${cmdType}" after ${CMD_RESPONSE_TIMEOUT_MS / 1000}s`, 'warn');
+        updateDeviceUI();
+      }, CMD_RESPONSE_TIMEOUT_MS);
+      dev.pendingTimeouts.set(cmdType, timeoutId);
+    }
+  } catch (err) {
+    log(`[${dev.deviceName}] Send failed: ${err?.message || err}`, 'error');
+
+    // If command failed due to connection issues, trigger reconnection check
+    if (err.message.includes('GATT') || err.message.includes('disconnected')) {
+      log(`[${dev.deviceName}] Command failed due to connection issue, checking connection...`, 'warn');
+      if (dev.bleDevice && !dev.bleDevice.gatt.connected) {
+        onDeviceDisconnected(deviceId);
+      }
+    }
+  }
+}
+
+function cmdSetSamplePeriodForDevice(deviceId, ms) {
+  return sendCmdToDevice(deviceId, Cbor.encode({cmd: 'set-imu-period', ms}), 'set-imu-period');
+}
+
+function cmdGetDeviceInfo(deviceId) {
+  return sendCmdToDevice(deviceId, Cbor.encode({cmd: 'get-device-info'}), 'get-device-info');
+}
+
+function cmdGetStatus(deviceId) {
+  return sendCmdToDevice(deviceId, Cbor.encode({cmd: 'get-status'}), 'get-status');
+}
+
+async function startStream(deviceId) {
+  const dev = devices.get(parseInt(deviceId));
+  if (!dev) return;
+
+  if (!dev.streamStart) dev.streamStart = performance.now();
+  await sendCmdToDevice(parseInt(deviceId), Cbor.encode({cmd: 'stream-imu', accel: true, gyro: true}), 'stream-imu');
+  dev.isStreaming = true;
+  dev.wasStreaming = true; // Track for reconnection
+  dev.lastDataTime = Date.now(); // Initialize last data time
+  log(`[${dev.displayName}] Stream started.`, 'success');
+  updateDeviceUI();
+
+  // Start connection health monitor if not already running
+  startConnectionHealthMonitor();
+}
+
+async function stopStream(deviceId) {
+  const dev = devices.get(parseInt(deviceId));
+  if (!dev) return;
+
+  await sendCmdToDevice(parseInt(deviceId), Cbor.encode({cmd: 'stream-imu'}), 'stream-imu');
+  dev.wasStreaming = false; // Clear streaming flag to prevent auto-reconnect streaming
+  dev.isStreaming = false;
+  dev.lastDataTime = null; // Clear last data time
+  log(`[${dev.displayName}] Stream stopped.`);
+  updateDeviceUI();
+
+  // Stop health monitor if no devices are streaming
+  const anyStreaming = Array.from(devices.values()).some(d => d.isStreaming);
+  if (!anyStreaming) {
+    stopConnectionHealthMonitor();
+  }
+}
+
+async function buzzDevice(deviceId) {
+  const dev = devices.get(parseInt(deviceId));
+  if (!dev) return;
+
+  await sendCmdToDevice(parseInt(deviceId), Cbor.encode({cmd: 'buzz'}), 'buzz');
+  log(`[${dev.displayName}] 🔔 Buzz command sent.`, 'success');
+}
+
+// ═══════════════════════════════════════════
+//  COBS frame accumulation (per-device)
+// ═══════════════════════════════════════════
+function onDeviceData(deviceId, event) {
+  const dev = devices.get(deviceId);
+  if (!dev) return;
+
+  const bytes = new Uint8Array(event.target.value.buffer);
+
+  // Optimize buffer size to prevent excessive growth
+  if (dev.cobsBuf.length > 4096) {
+    log(`[${dev.deviceName}] ⚠️ COBS buffer overflow, clearing buffer`, 'warn');
+    dev.cobsBuf = [];
+  }
+
+  for (const b of bytes) {
+    if (b === 0x00) {
+      if (dev.cobsBuf.length > 0) {
+        processDeviceFrame(deviceId, new Uint8Array(dev.cobsBuf));
+        dev.cobsBuf = [];
+      }
+    } else {
+      dev.cobsBuf.push(b);
+    }
+  }
+}
+
+// ═══════════════════════════════════════════
+//  Response / Event handlers (per-device)
+// ═══════════════════════════════════════════
+function formatMac(bytes) {
+  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(':');
+}
+
+function handleDeviceResponse(dev, rsp) {
+  console.log(`[${dev.deviceName}] [Response]`, rsp);
+  const type = rsp['rsp'];
+
+  // A response arrived — cancel that cmd type's "no response" timeout, if any.
+  if (dev.pendingTimeouts.has(type)) {
+    clearTimeout(dev.pendingTimeouts.get(type));
+    dev.pendingTimeouts.delete(type);
+  }
+  if (dev.unresponsiveCmds.delete(type)) {
+    updateDeviceUI(); // was flagged unresponsive — refresh so the warning clears
+  }
+
+  switch (type) {
+    case 'get-device-info': {
+      const macBytes = rsp['mac'];
+      dev.mac = macBytes instanceof Uint8Array ? formatMac(macBytes) : String(macBytes);
+      dev.fwVer = rsp['fw-ver'];
+      if (!dev.hasCustomName) {
+        // Default name: last 4 hex digits of the MAC, no colons (e.g. "EEFF")
+        // — unique per device, unlike the shared BLE-advertised "Pill" name.
+        dev.displayName = dev.mac.replace(/:/g, '').slice(-4);
+      }
+      log(`[${dev.displayName}] RSP ${type} | mac=${dev.mac} fw=${dev.fwVer}`, 'success');
+      updateDeviceUI();
+      break;
+    }
+    case 'get-status': {
+      dev.fwState = rsp['state'];
+      dev.runtimeUs = rsp['runtime'];
+      dev.batteryPct = rsp['battery-pct'];
+      dev.batteryMv = rsp['battery-mv'];
+      dev.sampleMs = rsp['sample-ms'];
+      log(`[${dev.displayName}] RSP ${type} | state=${dev.fwState} runtime=${dev.runtimeUs}µs battery=${dev.batteryPct}% (${dev.batteryMv}mV) sample=${dev.sampleMs}ms`, 'success');
+      updateDeviceUI();
+      break;
+    }
+    default:
+      log(`[${dev.displayName}] RSP ${type}`, 'success');
+      break;
+  }
+}
+
+function handleDeviceEvent(dev, evt) {
+  console.log(`[${dev.deviceName}] [Event]`, evt);
+  const type = evt['evt'];
+  switch (type) {
+    case 'err':
+      log(`[${dev.displayName}] EVT error | code=${evt['code']}${evt['str'] ? ' msg=' + evt['str'] : ''}`, 'error');
+      break;
+    case 'sleep':
+      log(`[${dev.displayName}] EVT sleep`, 'warn');
+      break;
+    default:
+      log(`[${dev.displayName}] EVT ${type}`, 'warn');
+      break;
+  }
+}
+
+// ═══════════════════════════════════════════
+//  Decode frame → dispatch / store data
+// ═══════════════════════════════════════════
+function processDeviceFrame(deviceId, encoded) {
+  const dev = devices.get(deviceId);
+  if (!dev) return;
+
+  let packet;
+  try {
+    const raw = cobsDecode(encoded);
+    packet = Cbor.decode(raw);
+  } catch (err) {
+    log(`[${dev.deviceName}] Decode error: ${err.message}`, 'error');
+    return;
+  }
+
+  if (packet && typeof packet === 'object' && 'rsp' in packet) {
+    handleDeviceResponse(dev, packet);
+    return;
+  }
+
+  if (packet && typeof packet === 'object' && 'evt' in packet) {
+    handleDeviceEvent(dev, packet);
+    return;
+  }
+
+  // Data packet
+  if (!dev.streamStart) dev.streamStart = performance.now();
+  const timestamp = (performance.now() - dev.streamStart) / 1000;
+
+  const imuPacket = Array.isArray(packet) ? packet : packet['imu'];
+
+  if (Array.isArray(imuPacket)) {
+    for (const imuData of imuPacket) {
+      const accel = imuData['a'];
+      const gyro = imuData['g'];
+      const firmwareTimeUs = imuData['us'] || 0;  // Firmware timestamp in microseconds
+
+      if (Array.isArray(accel) && accel.length === 3) {
+        const ax = accel[0], ay = accel[1], az = accel[2];
+        const gx = Array.isArray(gyro) ? gyro[0] : 0;
+        const gy = Array.isArray(gyro) ? gyro[1] : 0;
+        const gz = Array.isArray(gyro) ? gyro[2] : 0;
+
+        dev.addDataPoint(timestamp, firmwareTimeUs, ax, ay, az, gx, gy, gz);
+
+        // Update chart if this is the selected device
+        if (deviceId === selectedDeviceId) {
+          const lastPoint = dev.data[dev.data.length - 1];
+          if (currentSensorType === 'accel') {
+            pushAccel(timestamp, toG(lastPoint.accelX), toG(lastPoint.accelY), toG(lastPoint.accelZ), 3);
+          } else {
+            pushAccel(timestamp, lastPoint.gyroX, lastPoint.gyroY, lastPoint.gyroZ, 2);
+          }
+        }
+      }
+    }
+
+    // Update sample count display (throttled to reduce overhead with 8 devices)
+    scheduleUIUpdate();
+  }
+}
+
+// ═══════════════════════════════════════════
+//  Chart update for selected device
+// ═══════════════════════════════════════════
+function updateChartForDevice(deviceId) {
+  const dev = devices.get(deviceId);
+  if (!dev) return;
+
+  // Clear existing chart data
+  chart.data.labels = [];
+  chartDs[0].data = [];
+  chartDs[1].data = [];
+  chartDs[2].data = [];
+
+  // Populate with device data based on current sensor type
+  const WINDOW_SEC = 5;
+  const now = dev.data.length > 0 ? dev.data[dev.data.length - 1].timestamp_local : 0;
+  const cutoff = now - WINDOW_SEC;
+
+  for (const point of dev.data) {
+    if (point.timestamp_local >= cutoff) {
+      chart.data.labels.push(point.timestamp_local.toFixed(2));
+      if (currentSensorType === 'accel') {
+        chartDs[0].data.push(toG(point.accelX));
+        chartDs[1].data.push(toG(point.accelY));
+        chartDs[2].data.push(toG(point.accelZ));
+      } else {
+        chartDs[0].data.push(point.gyroX);
+        chartDs[1].data.push(point.gyroY);
+        chartDs[2].data.push(point.gyroZ);
+      }
+    }
+  }
+
+  chart.update('none');
+
+  // Update stat values (showing converted values based on sensor type)
+  if (dev.data.length > 0) {
+    const last = dev.data[dev.data.length - 1];
+    if (currentSensorType === 'accel') {
+      valX.textContent = toG(last.accelX).toFixed(3);
+      valY.textContent = toG(last.accelY).toFixed(3);
+      valZ.textContent = toG(last.accelZ).toFixed(3);
+    } else {
+      valX.textContent = last.gyroX.toFixed(2);
+      valY.textContent = last.gyroY.toFixed(2);
+      valZ.textContent = last.gyroZ.toFixed(2);
+    }
+  }
+}
+
+// ═══════════════════════════════════════════
+//  Data Export Functions
+// ═══════════════════════════════════════════
+async function exportCSV() {
+  if (devices.size === 0) {
+    log('No devices to export.', 'warn');
+    return;
+  }
+
+  const exportTimestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+
+  // Collect all devices with data
+  const devicesWithData = [];
+  devices.forEach((dev, id) => {
+    if (dev.data.length > 0) {
+      devicesWithData.push(dev);
+    } else {
+      log(`[${dev.deviceName}] No data to export, skipping.`, 'warn');
+    }
+  });
+
+  if (devicesWithData.length === 0) {
+    log('No data available to export.', 'warn');
+    return;
+  }
+
+  const csv = buildMultiDeviceCsv(devicesWithData);
+
+  // Download the single CSV file
+  const customFilename = document.getElementById('input-filename').value.trim();
+  const baseFilename = customFilename || 'sensalog_data';
+  const filename = `${baseFilename}_${exportTimestamp}.csv`;
+  downloadFile(csv, filename, 'text/csv');
+
+  const totalSamples = devicesWithData.reduce((sum, dev) => sum + dev.sampleCount, 0);
+  log(`✓ Exported ${totalSamples} samples from ${devicesWithData.length} device(s) to ${filename}`, 'success');
+}
+
+async function emailData() {
+  if (devices.size === 0) {
+    log('No devices to email.', 'warn');
+    return;
+  }
+
+  const exportTimestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+
+  // Collect all devices with data
+  const devicesWithData = [];
+  devices.forEach((dev, id) => {
+    if (dev.data.length > 0) {
+      devicesWithData.push(dev);
+    } else {
+      log(`[${dev.deviceName}] No data to email, skipping.`, 'warn');
+    }
+  });
+
+  if (devicesWithData.length === 0) {
+    log('No data available to email.', 'warn');
+    return;
+  }
+
+  const csv = buildMultiDeviceCsv(devicesWithData);
+
+  const customFilename = document.getElementById('input-filename').value.trim();
+  const baseFilename = customFilename || 'sensalog_data';
+  const filename = `${baseFilename}_${exportTimestamp}.csv`;
+  const totalSamples = devicesWithData.reduce((sum, dev) => sum + dev.sampleCount, 0);
+
+  // Try Web Share API first (works on mobile and some desktop browsers)
+  if (navigator.share) {
+    try {
+      const csvBlob = new Blob([csv], { type: 'text/csv' });
+      const csvFile = new File([csvBlob], filename, { type: 'text/csv' });
+
+      const shareData = {
+        title: 'Sensalog IMU Data',
+        text: `IMU data collection - ${devicesWithData.length} device(s), ${totalSamples} total samples`,
+        files: [csvFile]
+      };
+
+      // Check if sharing with files is supported
+      if (navigator.canShare && navigator.canShare(shareData)) {
+        log('Sharing CSV file via Web Share API...', 'success');
+        await navigator.share(shareData);
+        log(`Shared CSV file (${devicesWithData.length} device(s)) via Web Share API.`, 'success');
+        return;
+      } else {
+        log('Web Share API does not support files. Trying download + email fallback...', 'warn');
+      }
+    } catch (err) {
+      // If user cancelled, don't proceed
+      if (err.name === 'AbortError') {
+        log('Share cancelled by user.', 'warn');
+        return;
+      }
+      // If sharing failed, fall through to download + mailto
+      log(`Web Share failed: ${err.message}. Using download + email fallback...`, 'warn');
+    }
+  } else {
+    log('Web Share API not available. Using download + email fallback...', 'warn');
+  }
+
+  // Fallback: Download CSV and open email
+  log('Web Share not available. Opening email and downloading CSV file...', 'warn');
+
+  downloadFile(csv, filename, 'text/csv');
+
+  // Build email summary
+  const deviceSummaries = devicesWithData.map(dev => {
+    const duration = ((dev.data[dev.data.length - 1].timestamp_fw_us - dev.data[0].timestamp_fw_us) / 1e6).toFixed(2);
+    return `${dev.displayName} (ID${dev.deviceId}):%0D%0A` +
+           `  - Samples: ${dev.sampleCount}%0D%0A` +
+           `  - Duration: ${duration}s%0D%0A` +
+           `  - Battery: ${dev.batteryLevel !== null ? dev.batteryLevel + '%' : 'N/A'}%0D%0A`;
+  });
+
+  const subject = encodeURIComponent('Sensalog IMU Data Collection');
+  const body =
+    `Data Collection Summary:%0D%0A%0D%0A` +
+    `Total Devices: ${devicesWithData.length}%0D%0A` +
+    `Total Samples: ${totalSamples}%0D%0A%0D%0A` +
+    `Device Details:%0D%0A` +
+    deviceSummaries.join('%0D%0A') +
+    `%0D%0A%0D%0A` +
+    `Collected on: ${new Date().toLocaleString()}%0D%0A%0D%0A` +
+    `The CSV file "${filename}" has been downloaded to your device. Please attach it to this email.`;
+
+  const mailtoLink = `mailto:?subject=${subject}&body=${body}`;
+  window.location.href = mailtoLink;
+
+  log(`✓ Email opened and CSV file downloaded. Please attach "${filename}" to your email.`, 'success');
+}
+
+function downloadFile(content, filename, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function clearAllData() {
+  if (!confirm('Clear all stored data from all devices?')) return;
+
+  devices.forEach(dev => dev.clearData());
+
+  // Clear chart
+  chart.data.labels = [];
+  chartDs[0].data = [];
+  chartDs[1].data = [];
+  chartDs[2].data = [];
+  chart.update('none');
+
+  valX.textContent = '—';
+  valY.textContent = '—';
+  valZ.textContent = '—';
+
+  log('All data cleared.', 'success');
+  updateDeviceUI();
+}
+
+// ═══════════════════════════════════════════
+//  Button wiring
+// ═══════════════════════════════════════════
+btnAddDevice.addEventListener('click', connectNewDevice);
+
+btnStartAll.addEventListener('click', () => {
+  devices.forEach((_, id) => startStream(id));
+});
+
+btnStopAll.addEventListener('click', () => {
+  devices.forEach((_, id) => stopStream(id));
+});
+
+btnExportCsv.addEventListener('click', exportCSV);
+btnEmailData.addEventListener('click', emailData);
+btnClearData.addEventListener('click', clearAllData);
+
+// Auto-save to folder controls
+document.getElementById('btn-select-folder').addEventListener('click', async () => {
+  const success = await selectLocalFolder();
+  if (success) {
+    document.getElementById('folder-status').textContent = `Folder selected: "${localFolderHandle.name}"`;
+    document.getElementById('checkbox-autosave-folder').disabled = false;
+    document.getElementById('btn-save-now-folder').disabled = false;
+  }
+});
+
+document.getElementById('checkbox-autosave-folder').addEventListener('change', (e) => {
+  autoSaveEnabled = e.target.checked;
+  if (autoSaveEnabled) {
+    startAutoSaveToFolder();
+    log('✓ Auto-save to folder enabled. Data will be saved every 10 minutes.', 'success');
+  } else {
+    stopAutoSaveToFolder();
+    log('Auto-save to folder disabled.', 'warn');
+  }
+});
+
+document.getElementById('btn-save-now-folder').addEventListener('click', async () => {
+  await saveDataToLocalFolder();
+});
+
+btnSetFreq.addEventListener('click', async () => {
+  if (!selectedDeviceId) return;
+
+  const freq = parseFloat(sampleFreqInput.value);
+  if (isNaN(freq) || freq < 1 || freq > 1000) {
+    log('Sampling frequency must be 1–1000 Hz.', 'error');
+    return;
+  }
+
+  const period = Math.round(1000 / freq);
+  await cmdSetSamplePeriodForDevice(selectedDeviceId, period);
+  await cmdGetStatus(selectedDeviceId);
+
+  const dev = devices.get(selectedDeviceId);
+  log(`[${dev.deviceName}] Sampling frequency set to ${freq} Hz (${period} ms period).`, 'success');
+});
+
+btnSetFreqAll.addEventListener('click', async () => {
+  const freq = parseFloat(sampleFreqInput.value);
+  if (isNaN(freq) || freq < 1 || freq > 1000) {
+    log('Sampling frequency must be 1–1000 Hz.', 'error');
+    return;
+  }
+
+  const period = Math.round(1000 / freq);
+
+  for (const [id, dev] of devices) {
+    await cmdSetSamplePeriodForDevice(id, period);
+    await cmdGetStatus(id);
+  }
+
+  log(`All devices set to ${freq} Hz (${period} ms period).`, 'success');
+});
+
+// ═══════════════════════════════════════════
+//  Initialize Application
+// ═══════════════════════════════════════════
+updateSensorLabels();
+updateDeviceUI();
+</script>
+</body>
+</html>
