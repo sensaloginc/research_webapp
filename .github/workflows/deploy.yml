@@ -44,6 +44,34 @@ jobs:
           fi
           sed -i "s|>v[^<]*</span>|>${VERSION}</span>|" index.html
 
+      # Same firmware-link logic as .githooks/pre-commit, computed fresh here for the
+      # same reason as the version step above: that hook only runs on a contributor's
+      # machine if they've run the one-time `core.hooksPath` setup from the README, so
+      # a release-fw/ swap committed without it (or from a fresh clone that skipped
+      # setup) would otherwise deploy with a stale/dead download link. This makes the
+      # deployed link authoritative regardless of local hook state.
+      - name: Sync firmware download link
+        run: |
+          LATEST_FW=""
+          LATEST_KEY=0
+          for f in release-fw/pill_v*.bin; do
+            [ -e "$f" ] || continue
+            base=$(basename "$f")
+            ver=$(echo "$base" | sed -E 's/^pill_v([0-9]+)\.([0-9]+)\.([0-9]+)\.bin$/\1 \2 \3/')
+            [ "$ver" = "$base" ] && continue  # filename didn't match the vX.Y.Z pattern, skip
+            key=$(printf "%05d%05d%05d" $ver)
+            if [ "$key" -gt "$LATEST_KEY" ]; then
+              LATEST_KEY=$key
+              LATEST_FW=$base
+            fi
+          done
+
+          if [ -n "$LATEST_FW" ]; then
+            FW_VERSION=$(echo "$LATEST_FW" | sed -E 's/^pill_v(.*)\.bin$/v\1/')
+            sed -i "s|href=\"release-fw/[^\"]*\"|href=\"release-fw/${LATEST_FW}\"|" index.html
+            sed -i "s|Download Latest Firmware ([^)]*)|Download Latest Firmware (${FW_VERSION})|" index.html
+          fi
+
       - uses: actions/upload-pages-artifact@v5
         with:
           path: .
