@@ -1491,11 +1491,13 @@ function onDeviceDisconnected(deviceId) {
   log(`[${dev.displayName}] Device disconnected unexpectedly.`, 'warn');
   updateDeviceUI();
 
-  // Attempt automatic reconnection if device was streaming
-  if (dev.wasStreaming) {
-    log(`[${dev.displayName}] Attempting automatic reconnection in 3 seconds...`, 'warn');
-    setTimeout(() => attemptReconnection(deviceId), 3000);
-  }
+  // Always try to get the device back, whether or not it happened to be
+  // streaming at the moment it disconnected (e.g. power loss, out of range) —
+  // requiring wasStreaming here meant a device that was merely idle/connected
+  // (or had its stream explicitly stopped) never attempted to reconnect at
+  // all, even once powered back on.
+  log(`[${dev.displayName}] Attempting automatic reconnection in 3 seconds...`, 'warn');
+  setTimeout(() => attemptReconnection(deviceId), 3000);
 }
 
 async function attemptReconnection(deviceId) {
@@ -1505,17 +1507,15 @@ async function attemptReconnection(deviceId) {
   // Don't reconnect if device was manually disconnected or already reconnected
   if (!devices.has(deviceId) || dev.connected) return;
 
-  // Track reconnection attempts to prevent infinite loops
+  // Tracked for the backoff delay below, not a give-up threshold — a powered-off
+  // pill can stay that way for as long as the experiment needs it to, and should
+  // still reconnect whenever it comes back rather than requiring the user to
+  // notice and manually reconnect. The capped backoff (15s max, see below) keeps
+  // an indefinitely-retrying device from spamming connection attempts.
   if (!dev.reconnectAttempts) dev.reconnectAttempts = 0;
   dev.reconnectAttempts++;
 
-  // Give up after 10 reconnection attempts to prevent infinite loops
-  if (dev.reconnectAttempts > 10) {
-    log(`[${dev.displayName}] ✗ Reconnection abandoned after 10 attempts. Please reconnect manually.`, 'error');
-    return;
-  }
-
-  log(`[${dev.displayName}] Reconnecting (attempt ${dev.reconnectAttempts}/10)...`, 'success');
+  log(`[${dev.displayName}] Reconnecting (attempt ${dev.reconnectAttempts})...`, 'success');
 
   const svcUUID = SVC_UUID;
   const wrUUID  = WR_UUID;
