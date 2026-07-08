@@ -302,7 +302,7 @@
       <circle cx="14" cy="14" r="9" stroke="#4f8ef7" stroke-width="1.5" stroke-dasharray="4 3"/>
     </svg>
     <h1>Sensalog BLE Multi-Device Monitor</h1>
-    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.2.1+1</span>
+    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.2.1+2</span>
     <div id="device-count-badge">
       <span id="device-count-text">0 devices</span>
     </div>
@@ -1066,6 +1066,11 @@ class DeviceState {
     this.data = [];
     this.sampleCount = 0;
     this.streamStart = null;
+    // Restart frame-loss accounting with the recording: keep lastSeq (the
+    // stream continues, so the next frame is still expected to be lastSeq+1)
+    // but zero the count so the card and the CSV's # frames_lost line only
+    // reflect the data actually kept.
+    this.lostFrames = 0;
   }
 }
 
@@ -1801,7 +1806,7 @@ async function runSyncBurst(deviceId) {
         sample = await readTimedUptime(dev);
         if (sample === 'unsupported') {
           dev.uptimeReadSupported = false;
-          log(`[${dev.displayName}] Firmware has no uptime read, using get-status for time sync.`, 'warn');
+          console.log(`[${dev.displayName}] Firmware has no uptime read, using get-status for time sync.`);
           sample = null;
         } else if (sample && dev.uptimeReadSupported === null) {
           dev.uptimeReadSupported = true;
@@ -1819,7 +1824,7 @@ async function runSyncBurst(deviceId) {
     }
 
     if (!best) {
-      log(`[${dev.displayName}] Time sync burst got no responses.`, 'warn');
+      console.log(`[${dev.displayName}] Time sync burst got no responses.`);
       return;
     }
 
@@ -1828,7 +1833,7 @@ async function runSyncBurst(deviceId) {
     // so the accumulated fit history is invalid.
     const last = dev.syncSamples[dev.syncSamples.length - 1];
     if (last && best.devUs < last.devUs - 5e6) {
-      log(`[${dev.displayName}] Device rebooted, resetting time sync history.`, 'warn');
+      console.log(`[${dev.displayName}] Device rebooted, resetting time sync history.`);
       dev.syncSamples = [];
     }
 
@@ -1837,7 +1842,7 @@ async function runSyncBurst(deviceId) {
 
     const offsetMs = (best.hostUs - best.devUs) / 1000;
     const method = dev.uptimeReadSupported ? 'read' : 'cmd';
-    log(`[${dev.displayName}] Time sync (${method}): offset ${offsetMs.toFixed(1)} ms, rtt ${(best.rttUs / 1000).toFixed(1)} ms, ${dev.syncSamples.length} point(s).`, 'success');
+    console.log(`[${dev.displayName}] Time sync (${method}): offset ${offsetMs.toFixed(1)} ms, rtt ${(best.rttUs / 1000).toFixed(1)} ms, ${dev.syncSamples.length} point(s).`);
   } finally {
     dev.syncBurstActive = false;
   }
