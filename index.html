@@ -302,7 +302,7 @@
       <circle cx="14" cy="14" r="9" stroke="#4f8ef7" stroke-width="1.5" stroke-dasharray="4 3"/>
     </svg>
     <h1>Sensalog BLE Multi-Device Monitor</h1>
-    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.2.1+2</span>
+    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.2.1+3</span>
     <div id="device-count-badge">
       <span id="device-count-text">0 devices</span>
     </div>
@@ -965,6 +965,9 @@ class DeviceState {
     this.writeChar = null;
     this.notifyChar = null;
     this.cobsBuf = [];
+    // Serializes this device's GATT operations (see enqueueGatt()) — Web
+    // Bluetooth rejects a readValue/writeValue while another is in flight.
+    this.gattQueue = Promise.resolve();
     this.streamStart = null;
     this.isStreaming = false;
     this.batteryLevel = null;
@@ -1004,6 +1007,11 @@ class DeviceState {
     this.batteryPct = null;
     this.batteryMv = null;
     this.sampleMs = null;
+    // Last sample period the *user* commanded (via Set/Set All). A pill that
+    // reboots comes back at its firmware-default rate; whenever a get-status
+    // response disagrees with this, the setting is re-applied automatically.
+    this.desiredSampleMs = null;
+    this.sampleReapplyAttempts = 0; // guard against re-apply loops if firmware won't take it
 
     // Command/response tracking — cmd type string -> pending timeout id.
     // Populated by sendCmdToDevice(), cleared by handleDeviceResponse()
@@ -1656,6 +1664,17 @@ function writeFrameToDevice(dev, frame) {
   return dev.writeChar.writeValue(frame);
 }
 
+// Run one GATT operation per device at a time. Chrome throws "GATT operation
+// already in progress" on concurrent ops to the same device — which happened
+// whenever a command write raced the sync burst's timed reads (e.g. the
+// sample-period reassert right after reconnect). Ops from different devices
+// still run in parallel; failures don't break the chain.
+function enqueueGatt(dev, op) {
+  const run = dev.gattQueue.then(() => op());
+  dev.gattQueue = run.then(() => {}, () => {});
+  return run;
+}
+
 async function sendCmdToDevice(deviceId, cbor, cmdType) {
   const dev = devices.get(deviceId);
   if (!dev || !dev.writeChar) {
@@ -1671,7 +1690,7 @@ async function sendCmdToDevice(deviceId, cbor, cmdType) {
   }
 
   try {
-    await writeFrameToDevice(dev, frame);
+    await enqueueGatt(dev, () => writeFrameToDevice(dev, frame));
     log(`[${dev.deviceName}] Cmd sent (${cbor.length} cbor bytes).`);
 
     if (cmdType) {
@@ -1702,6 +1721,15 @@ async function sendCmdToDevice(deviceId, cbor, cmdType) {
 }
 
 function cmdSetSamplePeriodForDevice(deviceId, ms) {
+  const dev = devices.get(parseInt(deviceId));
+  if (dev) {
+    dev.desiredSampleMs = ms;
+    // Persist per pill (keyed by MAC) so the setting survives page reloads —
+    // restored in the get-device-info handler on the next connect.
+    if (dev.mac) {
+      try { localStorage.setItem(`desired-sample-ms:${dev.mac}`, String(ms)); } catch (e) {}
+    }
+  }
   return sendCmdToDevice(deviceId, Cbor.encode({cmd: 'set-imu-period', ms}), 'set-imu-period');
 }
 
@@ -1747,9 +1775,13 @@ const SYNC_MAX_SAMPLES = 240; // ~2h of history at one burst per 30s
 async function readTimedUptime(dev) {
   if (!dev.writeChar || !dev.connected) return null;
   try {
-    const t0 = performance.now();
-    const value = await dev.writeChar.readValue();
-    const t1 = performance.now();
+    // t0/t1 are captured inside the queued op so time spent waiting behind
+    // other GATT ops doesn't inflate the measured RTT.
+    const { t0, t1, value } = await enqueueGatt(dev, async () => {
+      const start = performance.now();
+      const v = await dev.writeChar.readValue();
+      return { t0: start, t1: performance.now(), value: v };
+    });
     if (value.byteLength !== 8) return 'unsupported';
     const devUs = Number(value.getBigUint64(0, true));
     if (!(devUs > 0)) return null;
@@ -1782,8 +1814,12 @@ function sendTimedGetStatus(dev) {
       resolve(sample);
     };
 
-    dev.syncT0 = performance.now();
-    writeFrameToDevice(dev, frame).catch(() => {
+    // syncT0 is set inside the queued op — when the write actually starts —
+    // so queue wait doesn't inflate the measured RTT.
+    enqueueGatt(dev, () => {
+      dev.syncT0 = performance.now();
+      return writeFrameToDevice(dev, frame);
+    }).catch(() => {
       clearTimeout(timeoutId);
       dev.syncResolve = null;
       dev.syncT0 = null;
@@ -1996,6 +2032,15 @@ function handleDeviceResponse(dev, rsp) {
         // — unique per device, unlike the shared BLE-advertised "Pill" name.
         dev.displayName = dev.mac.replace(/:/g, '').slice(-4);
       }
+      // Restore this pill's persisted sample period now that the MAC is known
+      // (unless the user already set one this session). The next get-status
+      // response then reasserts it on the pill if needed.
+      if (dev.desiredSampleMs === null) {
+        try {
+          const stored = parseInt(localStorage.getItem(`desired-sample-ms:${dev.mac}`));
+          if (Number.isFinite(stored) && stored > 0) dev.desiredSampleMs = stored;
+        } catch (e) {}
+      }
       log(`[${dev.displayName}] RSP ${type} | mac=${dev.mac} fw=${dev.fwVer}`, 'success');
       updateDeviceUI();
       break;
@@ -2025,6 +2070,21 @@ function handleDeviceResponse(dev, rsp) {
       dev.sampleMs = rsp['sample-ms'];
       if (!isSyncResponse) {
         log(`[${dev.displayName}] RSP ${type} | state=${dev.fwState} runtime=${dev.runtimeUs}µs battery=${dev.batteryPct}% (${dev.batteryMv}mV) sample=${dev.sampleMs}ms`, 'success');
+      }
+      // Reassert the user's sample period if the pill reports a different one
+      // (it rebooted and came back at the firmware default). Checked on the
+      // response — not after sending get-status — because sampleMs is only
+      // current here. Capped so a firmware that refuses the value can't cause
+      // an endless set/status loop.
+      if (dev.desiredSampleMs !== null && dev.sampleMs !== dev.desiredSampleMs) {
+        if (dev.sampleReapplyAttempts < 3) {
+          dev.sampleReapplyAttempts++;
+          log(`[${dev.displayName}] ⚠️ Sample period is ${dev.sampleMs} ms, expected ${dev.desiredSampleMs} ms — re-applying.`, 'warn');
+          cmdSetSamplePeriodForDevice(dev.deviceId, dev.desiredSampleMs)
+            .then(() => cmdGetStatus(dev.deviceId));
+        }
+      } else {
+        dev.sampleReapplyAttempts = 0;
       }
       updateDeviceUI();
       break;
