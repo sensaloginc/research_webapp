@@ -47,6 +47,7 @@ and maps everything onto one shared timeline:
 ```
 # session_start_unix_us,1751990000000000
 # session_start_iso,2026-07-08T15:53:20.000Z
+# frames_lost,PillA (ID1):0,PillB (ID2):2
 PillA (ID1),,,,,,,,PillB (ID2),,,,,,,
 SampleIndex,Time_us,AccelX_ms2,AccelY_ms2,AccelZ_ms2,GyroX_dps,GyroY_dps,GyroZ_dps,SampleIndex,...
 ```
@@ -54,7 +55,12 @@ SampleIndex,Time_us,AccelX_ms2,AccelY_ms2,AccelZ_ms2,GyroX_dps,GyroY_dps,GyroZ_d
 - `Time_us` is µs since the session start; add `session_start_unix_us` back to
   recover absolute Unix time. It is empty for a pill that never completed a
   sync burst.
-- The two `#` metadata lines must be skipped when parsing, e.g.
+- `frames_lost` counts BLE data frames (up to 10 samples each) that the pill
+  sent but the browser never received, detected via the per-frame `seq`
+  counter new firmware stamps into every data packet. Nonzero means that
+  pill's rows have holes which `SampleIndex` silently closes over — use
+  `Time_us` jumps to locate them. `n/a` means pre-seq firmware (no detection).
+- The `#` metadata lines must be skipped when parsing, e.g.
   `pd.read_csv(path, comment='#')`.
 
 Verified in simulation: a 30 ppm drift is recovered to <1 ppm, with ~0.2 ms

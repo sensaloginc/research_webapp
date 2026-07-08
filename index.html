@@ -271,6 +271,15 @@
       font-size: 0.75rem;
       color: var(--muted);
       font-family: 'Menlo', 'Monaco', monospace;
+      text-align: right;
+    }
+    .frames-lost {
+      font-size: 0.7rem;
+      color: var(--muted);
+    }
+    .frames-lost.has-loss {
+      color: var(--red);
+      font-weight: 600;
     }
     .btn-sm {
       padding: 0.25rem 0.65rem;
@@ -293,7 +302,7 @@
       <circle cx="14" cy="14" r="9" stroke="#4f8ef7" stroke-width="1.5" stroke-dasharray="4 3"/>
     </svg>
     <h1>Sensalog BLE Multi-Device Monitor</h1>
-    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.2.1+0</span>
+    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.2.1+1</span>
     <div id="device-count-badge">
       <span id="device-count-text">0 devices</span>
     </div>
@@ -806,6 +815,10 @@ function buildMultiDeviceCsv(devicesWithData) {
 
   let csv = `# session_start_unix_us,${sessionStartUs !== null ? sessionStartUs : ''}\n`;
   csv += `# session_start_iso,${sessionStartUs !== null ? new Date(sessionStartUs / 1000).toISOString() : ''}\n`;
+  // Detected BLE frame loss per device ("n/a" on pre-seq firmware). Nonzero
+  // means holes in that device's rows that SampleIndex silently closes over.
+  csv += `# frames_lost,${devicesWithData.map(dev =>
+    `${dev.displayName} (ID${dev.deviceId}):${dev.lastSeq !== null ? dev.lostFrames : 'n/a'}`).join(',')}\n`;
 
   let headerRow1 = '';  // Device names
   let headerRow2 = '';  // Column headers
@@ -975,6 +988,13 @@ class DeviceState {
     // see readTimedUptime()), false = old firmware -> get-status fallback.
     this.uptimeReadSupported = null;
     this.warnedBadTimestamp = false; // one-shot warning for samples dropped due to missing 'us'
+
+    // Frame-loss detection: new firmware stamps every data frame with a "seq"
+    // counter, monotonic since boot and consumed even when a send fails — so
+    // a jump of more than +1 is proof of lost frames (not renumbered ones),
+    // and a regression means the pill rebooted. Absent on old firmware.
+    this.lastSeq = null;
+    this.lostFrames = 0;
 
     // Firmware-reported info (from get-device-info / get-status responses)
     this.mac = null;
@@ -1238,7 +1258,11 @@ function updateDeviceUI() {
         <div class="device-info">${stateLabel}${battery != null ? ` | 🔋 ${battery}%` : ''}${dev.sampleMs ? ` | ${(1000 / dev.sampleMs).toFixed(1)} Hz` : ''}${isUnresponsive ? ' | ⚠️ Not responding' : ''}</div>
         <div class="device-info">${dev.mac ? `MAC ${dev.mac}` : ''}${dev.mac && dev.fwVer ? ' | ' : ''}${dev.fwVer ? `FW ${dev.fwVer}` : ''}</div>
       </div>
-      <div class="sample-count">${dev.sampleCount.toLocaleString()} samples</div>
+      <div class="sample-count">${dev.sampleCount.toLocaleString()} samples${
+        dev.lastSeq !== null
+          ? `<div class="frames-lost${dev.lostFrames > 0 ? ' has-loss' : ''}" title="BLE data frames the pill sent but the browser never received (from the per-frame seq counter)">${dev.lostFrames > 0 ? `⚠️ ${dev.lostFrames.toLocaleString()} frames lost` : '0 frames lost'}</div>`
+          : ''
+      }</div>
       <button class="btn btn-sm btn-success btn-start-dev" data-id="${id}" ${!dev.connected ? 'disabled' : ''}>Start</button>
       <button class="btn btn-sm btn-danger btn-stop-dev" data-id="${id}" ${!dev.connected ? 'disabled' : ''}>Stop</button>
       <button class="btn btn-sm btn-outline btn-buzz-dev" data-id="${id}" ${!dev.connected ? 'disabled' : ''} title="Buzz device">🔔</button>
@@ -2051,6 +2075,25 @@ function processDeviceFrame(deviceId, encoded) {
   // Data packet
   if (!dev.streamStart) dev.streamStart = performance.now();
   const timestamp = (performance.now() - dev.streamStart) / 1000;
+
+  // Frame-loss check (see DeviceState.lastSeq). The counter is shared by IMU
+  // and UWB frames, so a gap means lost frames without saying which stream —
+  // the timestamps around the hole tell you that.
+  const seq = packet && typeof packet === 'object' ? packet['seq'] : undefined;
+  if (typeof seq === 'number') {
+    if (dev.lastSeq !== null) {
+      const gap = seq - dev.lastSeq - 1;
+      if (gap > 0) {
+        dev.lostFrames += gap;
+        log(`[${dev.displayName}] ⚠️ ${gap} data frame(s) lost (seq ${dev.lastSeq} → ${seq}; ${dev.lostFrames} total this connection).`, 'warn');
+        scheduleUIUpdate(); // reflect on the device card even for UWB-only frames
+      } else if (gap < 0) {
+        // seq is monotonic since boot, so a regression means the pill rebooted.
+        dev.lostFrames = 0;
+      }
+    }
+    dev.lastSeq = seq;
+  }
 
   // The pill always wraps data packets as { imu: [...] } / { uwb: [...] } maps
   // (never bare arrays) — see sensalog-sdk's cbor_encode_packet().
