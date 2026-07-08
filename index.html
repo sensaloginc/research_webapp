@@ -293,7 +293,7 @@
       <circle cx="14" cy="14" r="9" stroke="#4f8ef7" stroke-width="1.5" stroke-dasharray="4 3"/>
     </svg>
     <h1>Sensalog BLE Multi-Device Monitor</h1>
-    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.1.1+0</span>
+    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.1.1+1</span>
     <div id="device-count-badge">
       <span id="device-count-text">0 devices</span>
     </div>
@@ -993,9 +993,10 @@ class DeviceState {
   addDataPoint(timestamp, firmwareTimeUs, ax, ay, az, gx, gy, gz) {
     // Convert raw sensor values to physical units. The units are set by the
     // firmware's Imu::Sam::dataHandler() (sensalog-sdk sam/imu/imu.cpp), which
-    // scales the Zephyr sensor API's SI floats by 1000 into int16s: accel
-    // arrives in mm/s², gyro in mrad/s. (An earlier version of this code
-    // assumed accel was in mg and used 0.00098 — a systematic 2% error.)
+    // scales the Zephyr sensor API's SI floats by 1000: accel arrives in
+    // mm/s², gyro in mrad/s (int32 on the wire since the ±3.34 g int16 clip
+    // was removed). (An earlier version of this code assumed accel was in mg
+    // and used 0.00098 — a systematic 2% error.)
     const ACCEL_SCALE = 0.001;  // mm/s² -> m/s²
     const GYRO_SCALE = 180.0 / (Math.PI * 1000.0); // mrad/s to deg/s (1 mrad/s = 180/(π*1000) deg/s ≈ 0.0573 deg/s)
 
