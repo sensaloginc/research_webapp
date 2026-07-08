@@ -302,7 +302,7 @@
       <circle cx="14" cy="14" r="9" stroke="#4f8ef7" stroke-width="1.5" stroke-dasharray="4 3"/>
     </svg>
     <h1>Sensalog BLE Multi-Device Monitor</h1>
-    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.2.1+4</span>
+    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.2.1+5</span>
     <div id="device-count-badge">
       <span id="device-count-text">0 devices</span>
     </div>
@@ -991,6 +991,7 @@ class DeviceState {
     // see readTimedUptime()), false = old firmware -> get-status fallback.
     this.uptimeReadSupported = null;
     this.warnedBadTimestamp = false; // one-shot warning for samples dropped due to missing 'us'
+    this.warnedOldFw = false; // one-shot popup for firmware older than MIN_FW_VERSION
 
     // Frame-loss detection: new firmware stamps every data frame with a "seq"
     // counter, monotonic since boot and consumed even when a send fails — so
@@ -2009,6 +2010,23 @@ function formatMac(bytes) {
   return Array.from(bytes).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(':');
 }
 
+// Oldest firmware this app fully supports (per-frame seq counter, uptime GATT
+// read, int32 accel range). Matches the download link in the Firmware card.
+const MIN_FW_VERSION = '0.5.1';
+
+// True when `ver` (e.g. "0.5.0", "v0.5.0+3") is older than `min`. An
+// unparseable version is treated as old — better to nag than to miss a pill
+// that needs the update.
+function fwVersionBelow(ver, min) {
+  const v = String(ver ?? '').match(/(\d+)\.(\d+)\.(\d+)/);
+  if (!v) return true;
+  const m = min.match(/(\d+)\.(\d+)\.(\d+)/);
+  for (let i = 1; i <= 3; i++) {
+    if (parseInt(v[i]) !== parseInt(m[i])) return parseInt(v[i]) < parseInt(m[i]);
+  }
+  return false;
+}
+
 function handleDeviceResponse(dev, rsp) {
   console.log(`[${dev.deviceName}] [Response]`, rsp);
   const type = rsp['rsp'];
@@ -2031,6 +2049,17 @@ function handleDeviceResponse(dev, rsp) {
         // Default name: last 4 hex digits of the MAC, no colons (e.g. "EEFF")
         // — unique per device, unlike the shared BLE-advertised "Pill" name.
         dev.displayName = dev.mac.replace(/:/g, '').slice(-4);
+      }
+      // Warn once per pill (not again on reconnects) if its firmware predates
+      // MIN_FW_VERSION. Deferred so the blocking alert() can't stall this
+      // response handler mid-connect.
+      if (!dev.warnedOldFw && fwVersionBelow(dev.fwVer, MIN_FW_VERSION)) {
+        dev.warnedOldFw = true;
+        log(`[${dev.displayName}] ⚠️ Firmware ${dev.fwVer || 'unknown'} is older than v${MIN_FW_VERSION} — please update.`, 'error');
+        setTimeout(() => alert(
+          `${dev.displayName} is running firmware ${dev.fwVer || '(unknown)'}.\n\n` +
+          `Please update it to v${MIN_FW_VERSION} or newer using the firmware links at the bottom of the page.`
+        ), 0);
       }
       // Restore this pill's persisted sample period now that the MAC is known
       // (unless the user already set one this session). The next get-status
