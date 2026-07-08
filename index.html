@@ -293,7 +293,7 @@
       <circle cx="14" cy="14" r="9" stroke="#4f8ef7" stroke-width="1.5" stroke-dasharray="4 3"/>
     </svg>
     <h1>Sensalog BLE Multi-Device Monitor</h1>
-    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.1.0+0</span>
+    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.1.1+0</span>
     <div id="device-count-badge">
       <span id="device-count-text">0 devices</span>
     </div>
@@ -781,9 +781,15 @@ async function selectLocalFolder() {
 }
 
 // Build a single CSV with all devices' samples side-by-side (SampleIndex,
-// Timestamp_us, AccelXYZ, GyroXYZ per device, spacer column between devices)
+// Timestamp_us, Timestamp_synced_unix_us, AccelXYZ, GyroXYZ per device, spacer
+// column between devices). Timestamp_us is the raw firmware clock (µs since
+// that pill's boot); Timestamp_synced_unix_us is that value mapped onto the
+// browser clock via each device's sync fit (see computeSyncMapping()), so the
+// synced columns of different devices are directly comparable. Empty when a
+// device never completed a sync burst.
 function buildMultiDeviceCsv(devicesWithData) {
   const maxSamples = Math.max(...devicesWithData.map(dev => dev.data.length));
+  const syncMappings = devicesWithData.map(dev => computeSyncMapping(dev));
 
   let headerRow1 = '';  // Device names
   let headerRow2 = '';  // Column headers
@@ -796,7 +802,7 @@ function buildMultiDeviceCsv(devicesWithData) {
 
     // Device name spans across its data columns
     headerRow1 += `${dev.displayName} (ID${dev.deviceId}),,,,,,,,`;  // 8 commas for 9 columns
-    headerRow2 += 'SampleIndex,Timestamp_us,AccelX_ms2,AccelY_ms2,AccelZ_ms2,GyroX_dps,GyroY_dps,GyroZ_dps';
+    headerRow2 += 'SampleIndex,Timestamp_us,Timestamp_synced_unix_us,AccelX_ms2,AccelY_ms2,AccelZ_ms2,GyroX_dps,GyroY_dps,GyroZ_dps';
   });
 
   let csv = headerRow1 + '\n' + headerRow2 + '\n';
@@ -811,7 +817,8 @@ function buildMultiDeviceCsv(devicesWithData) {
 
       if (row < dev.data.length) {
         const point = dev.data[row];
-        rowData += `${row},${point.timestamp_fw_us},` +
+        const synced = syncedUnixUs(syncMappings[devIndex], point.timestamp_fw_us);
+        rowData += `${row},${point.timestamp_fw_us},${synced !== null ? synced : ''},` +
                    `${point.accelX.toFixed(6)},${point.accelY.toFixed(6)},${point.accelZ.toFixed(6)},` +
                    `${point.gyroX.toFixed(4)},${point.gyroY.toFixed(4)},${point.gyroZ.toFixed(4)}`;
       } else {
@@ -937,6 +944,21 @@ class DeviceState {
     this.lastDataTime = null; // Track last data received for connection health monitoring
     this.reconnectAttempts = 0; // Track reconnection attempts
 
+    // Time-sync state. Each entry in syncSamples is the best (lowest-RTT)
+    // measurement of one sync burst: { hostUs, devUs, rttUs } where hostUs is
+    // the send/receive midpoint on the performance.now() timeline (µs) and
+    // devUs is the firmware's runtime at that moment. computeSyncMapping()
+    // fits host = m*dev + b over these to convert firmware timestamps to a
+    // common clock at CSV export (see runSyncBurst()).
+    this.syncSamples = [];
+    this.syncBurstActive = false;
+    this.syncT0 = null;      // performance.now() of the in-flight timed get-status, if any
+    this.syncResolve = null; // resolver for the in-flight timed get-status promise
+    // null = unknown, true = firmware serves uptime via GATT read (preferred,
+    // see readTimedUptime()), false = old firmware -> get-status fallback.
+    this.uptimeReadSupported = null;
+    this.warnedBadTimestamp = false; // one-shot warning for samples dropped due to missing 'us'
+
     // Firmware-reported info (from get-device-info / get-status responses)
     this.mac = null;
     this.fwVer = null;
@@ -969,10 +991,12 @@ class DeviceState {
   }
 
   addDataPoint(timestamp, firmwareTimeUs, ax, ay, az, gx, gy, gz) {
-    // Convert raw sensor data to physical units
-    // Accelerometer: raw values in milligravity (mg), where 1000 mg = 1g = 9.8 m/s²
-    // Gyroscope: raw values in milliradians/second (mrad/s), convert to degrees/second
-    const ACCEL_SCALE = 0.00098;  // mg to m/s² (1 mg = 0.00098 m/s²; 1000 mg = 0.98 m/s² ≈ 0.1g... wait, this needs checking)
+    // Convert raw sensor values to physical units. The units are set by the
+    // firmware's Imu::Sam::dataHandler() (sensalog-sdk sam/imu/imu.cpp), which
+    // scales the Zephyr sensor API's SI floats by 1000 into int16s: accel
+    // arrives in mm/s², gyro in mrad/s. (An earlier version of this code
+    // assumed accel was in mg and used 0.00098 — a systematic 2% error.)
+    const ACCEL_SCALE = 0.001;  // mm/s² -> m/s²
     const GYRO_SCALE = 180.0 / (Math.PI * 1000.0); // mrad/s to deg/s (1 mrad/s = 180/(π*1000) deg/s ≈ 0.0573 deg/s)
 
     // Convert to physical units for storage
@@ -1435,6 +1459,7 @@ async function connectSingleDevice(bleDevice, svcUUID, wrUUID, ntUUID) {
 
     await cmdGetDeviceInfo(deviceId);
     await cmdGetStatus(deviceId);
+    runSyncBurst(deviceId); // establish the initial clock mapping; periodic re-syncs keep it fresh
 
     return true; // Success
 
@@ -1547,6 +1572,7 @@ async function attemptReconnection(deviceId) {
 
     await cmdGetDeviceInfo(deviceId);
     await cmdGetStatus(deviceId);
+    runSyncBurst(deviceId); // re-establish clock mapping (runSyncBurst detects a reboot and resets history)
 
     // Restart streaming if it was previously streaming
     if (dev.wasStreaming) {
@@ -1566,6 +1592,23 @@ async function attemptReconnection(deviceId) {
 // ═══════════════════════════════════════════
 const CMD_RESPONSE_TIMEOUT_MS = 1000;
 
+function buildCmdFrame(cbor) {
+  const encoded = cobsEncode(cbor);
+  const frame = new Uint8Array(encoded.length + 1);
+  frame.set(encoded);
+  frame[encoded.length] = 0x00;
+  return frame;
+}
+
+function writeFrameToDevice(dev, frame) {
+  if (dev.writeChar.properties.writeWithoutResponse) {
+    return dev.writeChar.writeValueWithoutResponse(frame);
+  } else if (typeof dev.writeChar.writeValueWithResponse === 'function') {
+    return dev.writeChar.writeValueWithResponse(frame);
+  }
+  return dev.writeChar.writeValue(frame);
+}
+
 async function sendCmdToDevice(deviceId, cbor, cmdType) {
   const dev = devices.get(deviceId);
   if (!dev || !dev.writeChar) {
@@ -1573,10 +1616,7 @@ async function sendCmdToDevice(deviceId, cbor, cmdType) {
     return;
   }
 
-  const encoded = cobsEncode(cbor);
-  const frame = new Uint8Array(encoded.length + 1);
-  frame.set(encoded);
-  frame[encoded.length] = 0x00;
+  const frame = buildCmdFrame(cbor);
 
   // Add small delay between commands when multiple devices are connected
   if (devices.size >= 4) {
@@ -1584,13 +1624,7 @@ async function sendCmdToDevice(deviceId, cbor, cmdType) {
   }
 
   try {
-    if (dev.writeChar.properties.writeWithoutResponse) {
-      await dev.writeChar.writeValueWithoutResponse(frame);
-    } else if (typeof dev.writeChar.writeValueWithResponse === 'function') {
-      await dev.writeChar.writeValueWithResponse(frame);
-    } else {
-      await dev.writeChar.writeValue(frame);
-    }
+    await writeFrameToDevice(dev, frame);
     log(`[${dev.deviceName}] Cmd sent (${cbor.length} cbor bytes).`);
 
     if (cmdType) {
@@ -1631,6 +1665,186 @@ function cmdGetDeviceInfo(deviceId) {
 function cmdGetStatus(deviceId) {
   return sendCmdToDevice(deviceId, Cbor.encode({cmd: 'get-status'}), 'get-status');
 }
+
+// ═══════════════════════════════════════════
+//  Time synchronization
+//
+//  Firmware timestamps are µs since each pill's boot, so raw values from
+//  different pills aren't comparable. Rather than adjusting the pills' clocks
+//  (which would put step discontinuities inside recorded data), each device's
+//  raw timestamps are mapped onto the browser clock at export time:
+//
+//  1. A "sync burst" runs several timed get-status round trips and keeps the
+//     lowest-RTT one — offset error is bounded by RTT/2, and min-RTT filtering
+//     discards samples inflated by BLE connection-interval scheduling.
+//  2. Bursts run on connect and every SYNC_INTERVAL_MS, so drift between the
+//     pills' crystals (±20-50 ppm, i.e. a few ms/min) is observable.
+//  3. computeSyncMapping() least-squares fits host = m*dev + b per device;
+//     buildMultiDeviceCsv() emits the mapped value as Timestamp_synced_unix_us.
+// ═══════════════════════════════════════════
+const SYNC_INTERVAL_MS = 30000;
+const SYNC_BURST_COUNT = 6;
+const SYNC_BURST_GAP_MS = 150;
+const SYNC_RESPONSE_TIMEOUT_MS = 500;
+const SYNC_MAX_SAMPLES = 240; // ~2h of history at one burst per 30s
+
+// Preferred sync measurement: a timed GATT read of the command characteristic,
+// which new firmware answers with its uptime as a little-endian int64 (µs).
+// The firmware-side callback runs in BT stack context and shares no queue with
+// streaming data, so RTT is low and — unlike the get-status round trip below —
+// isn't systematically biased by streaming load.
+// Resolves to a sample, null on a failed/implausible measurement, or the
+// string 'unsupported' when the firmware predates the uptime read (old
+// firmware's read callback returns a garbage payload that is never 8 bytes).
+async function readTimedUptime(dev) {
+  if (!dev.writeChar || !dev.connected) return null;
+  try {
+    const t0 = performance.now();
+    const value = await dev.writeChar.readValue();
+    const t1 = performance.now();
+    if (value.byteLength !== 8) return 'unsupported';
+    const devUs = Number(value.getBigUint64(0, true));
+    if (!(devUs > 0)) return null;
+    return { hostUs: ((t0 + t1) / 2) * 1000, devUs, rttUs: (t1 - t0) * 1000 };
+  } catch (err) {
+    return null; // transient GATT failure; don't conclude anything about support
+  }
+}
+
+// Fallback sync measurement for firmware without the uptime read: one timed
+// get-status round trip. Resolves to {hostUs, devUs, rttUs} or null
+// on timeout/write failure. t0 is captured immediately before the GATT write
+// (deliberately not via sendCmdToDevice, whose multi-device pacing delay would
+// inflate the measured RTT); handleDeviceResponse() supplies t1.
+function sendTimedGetStatus(dev) {
+  if (!dev.writeChar || !dev.connected) return Promise.resolve(null);
+
+  return new Promise((resolve) => {
+    const frame = buildCmdFrame(Cbor.encode({cmd: 'get-status'}));
+
+    const timeoutId = setTimeout(() => {
+      dev.syncResolve = null;
+      dev.syncT0 = null;
+      resolve(null);
+    }, SYNC_RESPONSE_TIMEOUT_MS);
+
+    dev.syncResolve = (sample) => {
+      clearTimeout(timeoutId);
+      dev.syncResolve = null;
+      resolve(sample);
+    };
+
+    dev.syncT0 = performance.now();
+    writeFrameToDevice(dev, frame).catch(() => {
+      clearTimeout(timeoutId);
+      dev.syncResolve = null;
+      dev.syncT0 = null;
+      resolve(null);
+    });
+  });
+}
+
+async function runSyncBurst(deviceId) {
+  const dev = devices.get(parseInt(deviceId));
+  if (!dev || !dev.connected || dev.syncBurstActive) return;
+
+  dev.syncBurstActive = true;
+  try {
+    let best = null;
+    for (let i = 0; i < SYNC_BURST_COUNT; i++) {
+      let sample = null;
+
+      if (dev.uptimeReadSupported !== false) {
+        sample = await readTimedUptime(dev);
+        if (sample === 'unsupported') {
+          dev.uptimeReadSupported = false;
+          log(`[${dev.displayName}] Firmware has no uptime read, using get-status for time sync.`, 'warn');
+          sample = null;
+        } else if (sample && dev.uptimeReadSupported === null) {
+          dev.uptimeReadSupported = true;
+        }
+      }
+
+      if (dev.uptimeReadSupported === false) {
+        sample = await sendTimedGetStatus(dev);
+      }
+
+      if (sample && (!best || sample.rttUs < best.rttUs)) {
+        best = sample;
+      }
+      await new Promise(resolve => setTimeout(resolve, SYNC_BURST_GAP_MS));
+    }
+
+    if (!best) {
+      log(`[${dev.displayName}] Time sync burst got no responses.`, 'warn');
+      return;
+    }
+
+    // A device runtime that went backwards means the pill rebooted — its old
+    // boot-relative timestamps no longer share an origin with the new ones,
+    // so the accumulated fit history is invalid.
+    const last = dev.syncSamples[dev.syncSamples.length - 1];
+    if (last && best.devUs < last.devUs - 5e6) {
+      log(`[${dev.displayName}] Device rebooted, resetting time sync history.`, 'warn');
+      dev.syncSamples = [];
+    }
+
+    dev.syncSamples.push(best);
+    if (dev.syncSamples.length > SYNC_MAX_SAMPLES) dev.syncSamples.shift();
+
+    const offsetMs = (best.hostUs - best.devUs) / 1000;
+    const method = dev.uptimeReadSupported ? 'read' : 'cmd';
+    log(`[${dev.displayName}] Time sync (${method}): offset ${offsetMs.toFixed(1)} ms, rtt ${(best.rttUs / 1000).toFixed(1)} ms, ${dev.syncSamples.length} point(s).`, 'success');
+  } finally {
+    dev.syncBurstActive = false;
+  }
+}
+
+// Fit host = m*dev + b (µs, performance.now() timeline) over the collected
+// sync points. Falls back to a pure offset from the single best point until
+// there's enough time span for the drift term to be meaningful.
+function computeSyncMapping(dev) {
+  const s = dev.syncSamples;
+  if (s.length === 0) return null;
+
+  const best = s.reduce((a, b) => (a.rttUs < b.rttUs ? a : b));
+  const spanUs = s[s.length - 1].devUs - s[0].devUs;
+  if (s.length < 3 || spanUs < 60e6) {
+    return { m: 1, b: best.hostUs - best.devUs };
+  }
+
+  // Least squares, centered on the first point to preserve float precision.
+  const d0 = s[0].devUs, h0 = s[0].hostUs;
+  let sx = 0, sy = 0, sxx = 0, sxy = 0;
+  for (const p of s) {
+    const x = p.devUs - d0, y = p.hostUs - h0;
+    sx += x; sy += y; sxx += x * x; sxy += x * y;
+  }
+  const n = s.length;
+  const denom = n * sxx - sx * sx;
+  let m = denom !== 0 ? (n * sxy - sx * sy) / denom : 1;
+  // Real crystal drift is tens of ppm; anything bigger means the fit was fed
+  // garbage (e.g. a burst straddling a stall), so fall back to no-drift.
+  if (!(m > 0.999 && m < 1.001)) m = 1;
+  const b = (h0 - m * d0) + (sy - m * sx) / n;
+  return { m, b };
+}
+
+// Map a firmware timestamp (µs since boot) to Unix µs, or null without a fit.
+// performance.timeOrigin anchors the shared performance.now() timeline — the
+// same anchor for every device, which is what makes the columns comparable.
+function syncedUnixUs(mapping, fwUs) {
+  if (!mapping) return null;
+  return Math.round(mapping.m * fwUs + mapping.b + performance.timeOrigin * 1000);
+}
+
+// Periodic re-sync for drift tracking. Bursts are per-connection and
+// independent, so all connected devices can run concurrently.
+setInterval(() => {
+  devices.forEach((dev, id) => {
+    if (dev.connected) runSyncBurst(id);
+  });
+}, SYNC_INTERVAL_MS);
 
 async function startStream(deviceId) {
   const dev = devices.get(parseInt(deviceId));
@@ -1681,7 +1895,10 @@ function onDeviceData(deviceId, event) {
   const dev = devices.get(deviceId);
   if (!dev) return;
 
-  const bytes = new Uint8Array(event.target.value.buffer);
+  // Respect the DataView's window — constructing from .buffer alone would read
+  // the whole underlying ArrayBuffer even when the view covers only a slice.
+  const v = event.target.value;
+  const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
 
   // Optimize buffer size to prevent excessive growth
   if (dev.cobsBuf.length > 4096) {
@@ -1736,12 +1953,31 @@ function handleDeviceResponse(dev, rsp) {
       break;
     }
     case 'get-status': {
+      // Complete an in-flight timed sync round trip, if this response is one.
+      // Sync responses still refresh the cached fields below, but skip the log
+      // line — bursts would otherwise spam it every SYNC_INTERVAL_MS.
+      let isSyncResponse = false;
+      if (dev.syncT0 !== null && dev.syncResolve) {
+        const t1 = performance.now();
+        const t0 = dev.syncT0;
+        dev.syncT0 = null;
+        isSyncResponse = true;
+        const runtime = rsp['runtime'];
+        dev.syncResolve(typeof runtime === 'number' && runtime > 0 ? {
+          hostUs: ((t0 + t1) / 2) * 1000,
+          devUs: runtime,
+          rttUs: (t1 - t0) * 1000,
+        } : null);
+      }
+
       dev.fwState = rsp['state'];
       dev.runtimeUs = rsp['runtime'];
       dev.batteryPct = rsp['battery-pct'];
       dev.batteryMv = rsp['battery-mv'];
       dev.sampleMs = rsp['sample-ms'];
-      log(`[${dev.displayName}] RSP ${type} | state=${dev.fwState} runtime=${dev.runtimeUs}µs battery=${dev.batteryPct}% (${dev.batteryMv}mV) sample=${dev.sampleMs}ms`, 'success');
+      if (!isSyncResponse) {
+        log(`[${dev.displayName}] RSP ${type} | state=${dev.fwState} runtime=${dev.runtimeUs}µs battery=${dev.batteryPct}% (${dev.batteryMv}mV) sample=${dev.sampleMs}ms`, 'success');
+      }
       updateDeviceUI();
       break;
     }
@@ -1805,7 +2041,18 @@ function processDeviceFrame(deviceId, encoded) {
     for (const imuData of imuPacket) {
       const accel = imuData['a'];
       const gyro = imuData['g'];
-      const firmwareTimeUs = imuData['us'] || 0;  // Firmware timestamp in microseconds
+      const firmwareTimeUs = imuData['us'];  // Firmware timestamp in microseconds
+
+      // A sample without a usable timestamp is worthless for a timestamped
+      // recording — defaulting it (the old `|| 0` here) planted epoch-zero
+      // rows in the CSV that read as "earlier data". Drop it instead.
+      if (typeof firmwareTimeUs !== 'number' || firmwareTimeUs <= 0) {
+        if (!dev.warnedBadTimestamp) {
+          dev.warnedBadTimestamp = true;
+          log(`[${dev.displayName}] ⚠️ Dropping sample(s) with missing/invalid firmware timestamp.`, 'warn');
+        }
+        continue;
+      }
 
       if (Array.isArray(accel) && accel.length === 3) {
         const ax = accel[0], ay = accel[1], az = accel[2];
