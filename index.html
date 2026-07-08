@@ -1256,8 +1256,8 @@ function updateDeviceUI() {
     const item = document.createElement('div');
     item.className = 'device-item' + (id === selectedDeviceId ? ' selected' : '');
     const stateLabel = dev.fwState
-      ? (dev.fwState === 'active' ? '🔴 Active' : dev.fwState === 'error' ? '⚠️ Error' : `⚪ ${dev.fwState}`)
-      : (dev.isStreaming ? '🔴 Streaming' : '⚪ Idle');
+      ? (dev.fwState === 'active' ? 'Active' : dev.fwState === 'error' ? 'Error' : dev.fwState)
+      : (dev.isStreaming ? 'Streaming' : 'Idle');
     const battery = dev.batteryLevel !== null ? dev.batteryLevel : dev.batteryPct;
     const isUnresponsive = dev.unresponsiveCmds.size > 0;
     const dotClass = isUnresponsive ? 'unresponsive' : (dev.connected ? 'connected' : '');
