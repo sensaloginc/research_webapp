@@ -293,7 +293,7 @@
       <circle cx="14" cy="14" r="9" stroke="#4f8ef7" stroke-width="1.5" stroke-dasharray="4 3"/>
     </svg>
     <h1>Sensalog BLE Multi-Device Monitor</h1>
-    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.1.1+2</span>
+    <span id="app-version" style="font-size:0.7rem;font-family:monospace;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:0.2rem 0.5rem;">v0.2.0+0</span>
     <div id="device-count-badge">
       <span id="device-count-text">0 devices</span>
     </div>
@@ -781,15 +781,31 @@ async function selectLocalFolder() {
 }
 
 // Build a single CSV with all devices' samples side-by-side (SampleIndex,
-// Timestamp_us, Timestamp_synced_unix_us, AccelXYZ, GyroXYZ per device, spacer
-// column between devices). Timestamp_us is the raw firmware clock (µs since
-// that pill's boot); Timestamp_synced_unix_us is that value mapped onto the
-// browser clock via each device's sync fit (see computeSyncMapping()), so the
-// synced columns of different devices are directly comparable. Empty when a
-// device never completed a sync burst.
+// Time_us, AccelXYZ, GyroXYZ per device, spacer column between devices).
+// Time_us is the device's synced timestamp (firmware clock mapped onto the
+// browser clock via its sync fit, see computeSyncMapping()) minus the shared
+// session start, so every device's Time_us shares one zero and the columns are
+// directly comparable. The session start (Unix µs) is recorded in the
+// `# session_start_unix_us` metadata line; add it back to recover absolute
+// time. Time_us is empty for a device that never completed a sync burst.
 function buildMultiDeviceCsv(devicesWithData) {
   const maxSamples = Math.max(...devicesWithData.map(dev => dev.data.length));
   const syncMappings = devicesWithData.map(dev => computeSyncMapping(dev));
+
+  // Session zero: earliest synced timestamp across all devices. It must come
+  // from the synced timebase — zeroing each device on its own clock would
+  // reintroduce the per-pill offsets the sync fit removes.
+  let sessionStartUs = null;
+  devicesWithData.forEach((dev, index) => {
+    if (dev.data.length === 0) return;
+    const first = syncedUnixUs(syncMappings[index], dev.data[0].timestamp_fw_us);
+    if (first !== null && (sessionStartUs === null || first < sessionStartUs)) {
+      sessionStartUs = first;
+    }
+  });
+
+  let csv = `# session_start_unix_us,${sessionStartUs !== null ? sessionStartUs : ''}\n`;
+  csv += `# session_start_iso,${sessionStartUs !== null ? new Date(sessionStartUs / 1000).toISOString() : ''}\n`;
 
   let headerRow1 = '';  // Device names
   let headerRow2 = '';  // Column headers
@@ -801,11 +817,11 @@ function buildMultiDeviceCsv(devicesWithData) {
     }
 
     // Device name spans across its data columns
-    headerRow1 += `${dev.displayName} (ID${dev.deviceId}),,,,,,,,`;  // 8 commas for 9 columns
-    headerRow2 += 'SampleIndex,Timestamp_us,Timestamp_synced_unix_us,AccelX_ms2,AccelY_ms2,AccelZ_ms2,GyroX_dps,GyroY_dps,GyroZ_dps';
+    headerRow1 += `${dev.displayName} (ID${dev.deviceId}),,,,,,,`;  // 7 commas for 8 columns
+    headerRow2 += 'SampleIndex,Time_us,AccelX_ms2,AccelY_ms2,AccelZ_ms2,GyroX_dps,GyroY_dps,GyroZ_dps';
   });
 
-  let csv = headerRow1 + '\n' + headerRow2 + '\n';
+  csv += headerRow1 + '\n' + headerRow2 + '\n';
 
   for (let row = 0; row < maxSamples; row++) {
     let rowData = '';
@@ -818,12 +834,13 @@ function buildMultiDeviceCsv(devicesWithData) {
       if (row < dev.data.length) {
         const point = dev.data[row];
         const synced = syncedUnixUs(syncMappings[devIndex], point.timestamp_fw_us);
-        rowData += `${row},${point.timestamp_fw_us},${synced !== null ? synced : ''},` +
+        const timeUs = synced !== null && sessionStartUs !== null ? synced - sessionStartUs : '';
+        rowData += `${row},${timeUs},` +
                    `${point.accelX.toFixed(6)},${point.accelY.toFixed(6)},${point.accelZ.toFixed(6)},` +
                    `${point.gyroX.toFixed(4)},${point.gyroY.toFixed(4)},${point.gyroZ.toFixed(4)}`;
       } else {
         // Empty cells for devices with fewer samples
-        rowData += ',,,,,,,,';  // 8 commas for 9 empty columns
+        rowData += ',,,,,,,';  // 7 commas for 8 empty columns
       }
     });
 
@@ -1681,7 +1698,8 @@ function cmdGetStatus(deviceId) {
 //  2. Bursts run on connect and every SYNC_INTERVAL_MS, so drift between the
 //     pills' crystals (±20-50 ppm, i.e. a few ms/min) is observable.
 //  3. computeSyncMapping() least-squares fits host = m*dev + b per device;
-//     buildMultiDeviceCsv() emits the mapped value as Timestamp_synced_unix_us.
+//     buildMultiDeviceCsv() emits the mapped value, zeroed to the session
+//     start recorded in the CSV's metadata header, as Time_us.
 // ═══════════════════════════════════════════
 const SYNC_INTERVAL_MS = 30000;
 const SYNC_BURST_COUNT = 6;
